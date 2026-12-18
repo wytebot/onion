@@ -1,0 +1,97 @@
+package com.dfox.onion.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.dfox.onion.OnionViewModel
+import com.dfox.onion.ui.components.ActionSheet
+import com.dfox.onion.ui.components.SheetAction
+import com.dfox.onion.ui.screens.*
+import com.dfox.onion.ui.theme.OnionColors as C
+
+object Routes {
+    const val Library = "library"
+    const val Studio = "studio/{id}"
+    const val Fx = "fx/{id}"
+    const val Saved = "saved/{id}"
+    const val Review = "review/{id}"
+    const val Pro = "pro"
+    const val Settings = "settings"
+    const val Help = "help"
+    const val Beats = "beats"
+    const val Legal = "legal"
+    fun studio(id: String) = "studio/$id"
+    fun fx(id: String) = "fx/$id"
+    fun saved(id: String) = "saved/$id"
+    fun review(id: String) = "review/$id"
+}
+
+@Composable
+fun OnionApp(vm: OnionViewModel) {
+    val nav = rememberNavController()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val snack = remember { SnackbarHostState() }
+    var menu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ui.message) {
+        ui.message?.let { snack.showSnackbar(it); vm.notify(null) }
+    }
+
+    fun go(route: String) { nav.navigate(route) { launchSingleTop = true } }
+
+    Scaffold(
+        containerColor = C.Bg,
+        snackbarHost = { SnackbarHost(snack) },
+        contentWindowInsets = WindowInsets(0),
+    ) { pad ->
+        NavHost(nav, startDestination = Routes.Library, modifier = Modifier.padding(pad).fillMaxSize()) {
+            composable(Routes.Library) {
+                LibraryScreen(vm, onOpen = { vm.openProject(it); go(Routes.studio(it)) }, onMenu = { menu = true },
+                    onSettingsOf = { go(Routes.saved(it)) })
+            }
+            composable(Routes.Studio, listOf(navArgument("id") { type = NavType.StringType })) { e ->
+                val id = e.arguments!!.getString("id")!!
+                StudioScreen(vm, id, onBack = { nav.popBackStack() }, onFx = { go(Routes.fx(id)) }, onReview = { go(Routes.review(id)) },
+                    onSaved = { go(Routes.saved(id)) })
+            }
+            composable(Routes.Fx, listOf(navArgument("id") { type = NavType.StringType })) { e ->
+                FxScreen(vm, e.arguments!!.getString("id")!!, onBack = { nav.popBackStack() })
+            }
+            composable(Routes.Saved, listOf(navArgument("id") { type = NavType.StringType })) { e ->
+                val id = e.arguments!!.getString("id")!!
+                SavedSettingsScreen(vm, id, onBack = { nav.popBackStack() }, onOpenStudio = { go(Routes.studio(id)) })
+            }
+            composable(Routes.Review, listOf(navArgument("id") { type = NavType.StringType })) { e ->
+                ReviewScreen(vm, e.arguments!!.getString("id")!!, onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) })
+            }
+            composable(Routes.Pro) { ProScreen(vm, onBack = { nav.popBackStack() }) }
+            composable(Routes.Settings) { SettingsScreen(vm, onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) }, onHelp = { go(Routes.Help) }, onLegal = { go(Routes.Legal) }) }
+            composable(Routes.Help) { HelpScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.Beats) { BeatsScreen(vm, onBack = { nav.popBackStack() }) }
+            composable(Routes.Legal) { LegalScreen(onBack = { nav.popBackStack() }) }
+        }
+    }
+
+    if (menu) ActionSheet(
+        "Onion",
+        listOf(
+            SheetAction("Projects", Icons.Default.LibraryMusic) { nav.popBackStack(Routes.Library, false) },
+            SheetAction("Beat library", Icons.Default.MusicNote) { go(Routes.Beats) },
+            SheetAction("Onion Pro", Icons.Default.WorkspacePremium) { go(Routes.Pro) },
+            SheetAction("Settings", Icons.Default.Settings) { go(Routes.Settings) },
+            SheetAction("Help & tutorials", Icons.AutoMirrored.Filled.HelpOutline) { go(Routes.Help) },
+            SheetAction("Legal", Icons.Default.Shield) { go(Routes.Legal) },
+        ),
+        onDismiss = { menu = false },
+    )
+}

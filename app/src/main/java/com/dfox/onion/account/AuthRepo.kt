@@ -1,0 +1,84 @@
+package com.dfox.onion.account
+
+import android.app.Activity
+import android.content.Context
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import com.dfox.onion.BuildConfig
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * Google sign-in (Credential Manager) exchanged for a Firebase session over the Firebase Auth REST API, so no Firebase SDK
+ * or google-services plugin is needed. The refresh token is kept in app-private storage.
+ */
+class AuthRepo(private val ctx: Context) {
+    sealed class SignIn { data class Ok(val email: String) : SignIn(); object Cancelled : SignIn(); data class Failed(val reason: String) : SignIn() }
+
+    private val prefs = ctx.getSharedPreferences("onion_auth", Context.MODE_PRIVATE)
+    private var idToken: String? = null
+    private var idExpiresAt = 0L
+
+    val email: String? get() = prefs.getString("email", null)
+    val signedIn: Boolean get() = prefs.getString("refresh", null) != null
+    val configured: Boolean get() = BuildConfig.FIREBASE_API_KEY.isNotBlank() && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank()
+
+    suspend fun signIn(activity: Activity): SignIn {
+        if (!configured) return SignIn.Failed("Google sign-in isn't configured in this build")
+        val googleToken = try {
+            val option = GetGoogleIdOption.Builder().setServerClientId(BuildConfig.GOOGLE_WEB_CLIENT_ID).setFilterByAuthorizedAccounts(false).setAutoSelectEnabled(false).build()
+            val res = CredentialManager.create(activity).getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(option).build())
+            val cred = res.credential
+            if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) GoogleIdTokenCredential.createFrom(cred.data).idToken
+            else return SignIn.Failed("Unexpected sign-in response")
+        } catch (e: GetCredentialCancellationException) { return SignIn.Cancelled }
+        catch (e: GetCredentialException) { return SignIn.Failed(e.message ?: "Google sign-in failed — check that this build's SHA-1 is registered in Firebase") }
+        return withContext(Dispatchers.IO) {
+            val body = JSONObject().put("postBody", "id_token=$googleToken&providerId=google.com").put("requestUri", "http://localhost")
+                .put("returnSecureToken", true).put("returnIdpCredential", true)
+            val r = Http.postJson("https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${BuildConfig.FIREBASE_API_KEY}", body)
+            val j = r.json()
+            if (!r.ok || j == null) return@withContext SignIn.Failed("Couldn't complete sign-in (${r.code})")
+            store(j.optString("idToken"), j.optString("refreshToken"), j.optString("expiresIn", "3600").toLongOrNull() ?: 3600, j.optString("email"))
+            SignIn.Ok(j.optString("email"))
+        }
+    }
+
+    private fun store(id: String, refresh: String, expiresInSec: Long, email: String?) {
+        idToken = id; idExpiresAt = System.currentTimeMillis() + (expiresInSec - 60) * 1000
+        prefs.edit().putString("refresh", refresh).apply { if (!email.isNullOrEmpty()) putString("email", email) }.apply()
+    }
+
+    /** A valid Firebase ID token, refreshed when needed; null if signed out or offline. */
+    suspend fun token(): String? = withContext(Dispatchers.IO) {
+        idToken?.takeIf { System.currentTimeMillis() < idExpiresAt }?.let { return@withContext it }
+        val refresh = prefs.getString("refresh", null) ?: return@withContext null
+        val r = Http.postForm("https://securetoken.googleapis.com/v1/token?key=${BuildConfig.FIREBASE_API_KEY}", mapOf("grant_type" to "refresh_token", "refresh_token" to refresh))
+        val j = r.json()
+        if (r.ok && j != null) { store(j.optString("id_token"), j.optString("refresh_token", refresh), j.optString("expires_in", "3600").toLongOrNull() ?: 3600, null); idToken }
+        else { if (r.code == 400 || r.code == 401) clear(); null }   // revoked/invalid -> signed out; network errors keep the session
+    }
+
+    private fun clear() { idToken = null; idExpiresAt = 0; prefs.edit().clear().apply() }
+
+    suspend fun signOut(activity: Activity?) {
+        clear()
+        if (activity != null) runCatching { CredentialManager.create(activity).clearCredentialState(ClearCredentialStateRequest()) }
+    }
+
+    /** Asks the server to erase this user's records, then deletes the Firebase user. True when the account is gone. */
+    suspend fun deleteAccount(apiBase: String): Boolean = withContext(Dispatchers.IO) {
+        val t = token() ?: return@withContext false
+        val srv = Http.postJson("$apiBase/api/account/delete", JSONObject(), t)
+        if (!(srv.ok || srv.code == 404 || srv.code == 405)) return@withContext false      // endpoint not deployed is tolerated; anything else aborts, nothing is orphaned
+        val r = Http.postJson("https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${BuildConfig.FIREBASE_API_KEY}", JSONObject().put("idToken", t))
+        if (r.ok) { clear(); true } else false
+    }
+}
