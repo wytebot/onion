@@ -40,12 +40,6 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
     var name by remember(p.id) { mutableStateOf(p.name) }
     var format by remember { mutableStateOf("wav") }
     val formats = remember { buildList { add("wav" to "WAV (lossless)"); add("m4a" to "M4A (AAC)"); if (Mp3Encoder.available) add("mp3" to "MP3 (192 kbps)") } }
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mixMime(format))) { uri: Uri? ->
-        if (uri != null) { askNotifications(); vm.exportMix(id, format, uri) }
-    }
-    val stemsSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
-        if (uri != null) { askNotifications(); vm.exportStems(id, format, uri) }
-    }
     // Background exports post a notice when they finish. Android 13+ asks before an app can post, so ask on the first export.
     val ctx = LocalContext.current
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -55,6 +49,12 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
         }
     }
 
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mixMime(format))) { uri: Uri? ->
+        if (uri != null) { askNotifications(); vm.exportMix(id, format, uri) }
+    }
+    val stemsSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        if (uri != null) { askNotifications(); vm.exportStems(id, format, uri) }
+    }
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         OnionTopBar("Review", onBack = onBack)
         Box(Modifier.padding(16.dp).fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(20.dp)).background(C.Surface2), contentAlignment = Alignment.Center) {

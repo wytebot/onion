@@ -242,7 +242,7 @@ private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
             WaveformStrip(t.id, color.copy(alpha = if (t.muted) 0.3f else 1f),
-                Modifier.width(maxWidth * zoom).height(42.dp).padding(vertical = 4.dp)
+                Modifier.width(this@BoxWithConstraints.maxWidth * zoom).height(42.dp).padding(vertical = 4.dp)
                     .pointerInput(t.id, t.durationSec, t.offsetMs, zoom) {
                         detectTapGestures(onTap = { pos -> onSelect(); if (size.width > 0) onSeek((t.offsetMs / 1000f + (pos.x / size.width) * t.durationSec).coerceAtLeast(0f)) }, onLongPress = { onMore() })
                     }
