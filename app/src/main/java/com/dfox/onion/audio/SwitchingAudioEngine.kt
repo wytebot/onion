@@ -58,5 +58,6 @@ class SwitchingAudioEngine : AudioEngine {
     override suspend fun calibrate(): Float? = delegate.calibrate()
     override fun setLatencyMs(ms: Float?) { latency = ms; delegate.setLatencyMs(ms) }
     override suspend fun exportMix(out: java.io.File): Float? = delegate.exportMix(out)
+    override suspend fun exportStem(trackId: String, out: java.io.File): Float? = delegate.exportStem(trackId, out)
     override fun release() { stateJob?.cancel(); scope.cancel(); delegate.release() }
 }

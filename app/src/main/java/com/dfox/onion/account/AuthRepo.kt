@@ -77,7 +77,7 @@ class AuthRepo(private val ctx: Context) {
     suspend fun deleteAccount(apiBase: String): Boolean = withContext(Dispatchers.IO) {
         val t = token() ?: return@withContext false
         val srv = Http.postJson("$apiBase/api/account/delete", JSONObject(), t)
-        if (!(srv.ok || srv.code == 404 || srv.code == 405)) return@withContext false      // endpoint not deployed is tolerated; anything else aborts, nothing is orphaned
+        if (!srv.ok || srv.json()?.optBoolean("deleted", false) != true) return@withContext false // never delete Firebase identity until server cleanup is confirmed
         val r = Http.postJson("https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${BuildConfig.FIREBASE_API_KEY}", JSONObject().put("idToken", t))
         if (r.ok) { clear(); true } else false
     }

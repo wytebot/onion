@@ -51,11 +51,12 @@ class ProjectStore(private val context: Context) {
         put("id", p.id); put("name", p.name); put("updated", p.updated); put("finished", p.finished)
         put("bpm", p.bpm); put("key", p.musicalKey); put("scale", p.scale); put("lyrics", p.lyrics)
         put("mixFile", p.mixFile ?: JSONObject.NULL); put("mixFormat", p.mixFormat ?: JSONObject.NULL); put("premiumUsed", p.premiumUsed)
+        put("premiumLegacy", premiumToJson(p.premiumLegacy))
         put("tracks", JSONArray(p.tracks.map { t ->
             JSONObject().put("id", t.id).put("name", t.name).put("kind", t.kind.name).put("color", t.colorIndex)
                 .put("dur", t.durationSec.toDouble()).put("file", t.audioFile ?: JSONObject.NULL)
                 .put("vol", t.volume.toDouble()).put("pan", t.pan.toDouble()).put("mute", t.muted).put("solo", t.solo)
-                .put("offset", t.offsetMs).put("trimStart", t.trimStartMs).put("trimEnd", t.trimEndMs).put("fadeIn", t.fadeInMs).put("fadeOut", t.fadeOutMs).put("autoOn", t.automationEnabled).put("autoStart", t.automationStartVolume.toDouble()).put("autoEnd", t.automationEndVolume.toDouble()).put("fx", fxTo(t.effects)).put("created", t.createdAt).put("src", t.sourceFile ?: JSONObject.NULL)
+                .put("offset", t.offsetMs).put("trimStart", t.trimStartMs).put("trimEnd", t.trimEndMs).put("fadeIn", t.fadeInMs).put("fadeOut", t.fadeOutMs).put("autoOn", t.automationEnabled).put("autoStart", t.automationStartVolume.toDouble()).put("autoEnd", t.automationEndVolume.toDouble()).put("premium", premiumToJson(t.premiumUses)).put("fx", fxTo(t.effects)).put("created", t.createdAt).put("src", t.sourceFile ?: JSONObject.NULL)
         }))
         put("saved", JSONArray(p.savedSettings.map { s ->
             JSONObject().put("id", s.id).put("trackId", s.trackId).put("trackName", s.trackName).put("at", s.savedAt)
@@ -65,26 +66,31 @@ class ProjectStore(private val context: Context) {
     private fun projectFrom(o: JSONObject): Project {
         val tracks = o.optJSONArray("tracks") ?: JSONArray()
         val saved = o.optJSONArray("saved") ?: JSONArray()
+        val trackList = (0 until tracks.length()).map { i ->
+            val t = tracks.getJSONObject(i)
+            Track(
+                id = t.getString("id"), name = t.getString("name"),
+                kind = runCatching { TrackKind.valueOf(t.getString("kind")) }.getOrDefault(TrackKind.Vocal),
+                colorIndex = t.optInt("color"), durationSec = t.optDouble("dur", 0.0).toFloat(),
+                audioFile = t.optString("file").takeIf { !t.isNull("file") && it.isNotEmpty() },
+                volume = t.optDouble("vol", 1.0).toFloat(), pan = t.optDouble("pan", 0.0).toFloat(),
+                muted = t.optBoolean("mute"), solo = t.optBoolean("solo"), offsetMs = t.optInt("offset"),
+                effects = fxFrom(t.optJSONObject("fx")), createdAt = t.optLong("created"), sourceFile = t.optString("src").takeIf { !t.isNull("src") && it.isNotEmpty() },
+                trimStartMs = t.optInt("trimStart", 0), trimEndMs = t.optInt("trimEnd", 0), fadeInMs = t.optInt("fadeIn", 0), fadeOutMs = t.optInt("fadeOut", 0), automationEnabled = t.optBoolean("autoOn", false), automationStartVolume = t.optDouble("autoStart", 1.0).toFloat(), automationEndVolume = t.optDouble("autoEnd", 1.0).toFloat(),
+                premiumUses = premiumFromJson(t.optJSONArray("premium")),
+            )
+        }
+        // Migration: projects saved before the manifest only had the boolean flag. Keep them premium, with one legacy row.
+        var legacy = premiumFromJson(o.optJSONArray("premiumLegacy"))
+        if (o.optBoolean("premiumUsed", false) && legacy.isEmpty() && trackList.none { it.premiumUses.isNotEmpty() }) legacy = listOf(legacyPremiumUse(o.optLong("updated")))
         return Project(
             id = o.getString("id"), name = o.getString("name"), updated = o.optLong("updated"),
             finished = o.optBoolean("finished"), bpm = o.optInt("bpm", 120), musicalKey = o.optString("key", "C"),
             scale = o.optString("scale", "Major"), lyrics = o.optString("lyrics", ""),
             mixFile = o.optString("mixFile").takeIf { !o.isNull("mixFile") && it.isNotEmpty() },
             mixFormat = o.optString("mixFormat").takeIf { !o.isNull("mixFormat") && it.isNotEmpty() },
-            premiumUsed = o.optBoolean("premiumUsed", false),
-            tracks = (0 until tracks.length()).map { i ->
-                val t = tracks.getJSONObject(i)
-                Track(
-                    id = t.getString("id"), name = t.getString("name"),
-                    kind = runCatching { TrackKind.valueOf(t.getString("kind")) }.getOrDefault(TrackKind.Vocal),
-                    colorIndex = t.optInt("color"), durationSec = t.optDouble("dur", 0.0).toFloat(),
-                    audioFile = t.optString("file").takeIf { !t.isNull("file") && it.isNotEmpty() },
-                    volume = t.optDouble("vol", 1.0).toFloat(), pan = t.optDouble("pan", 0.0).toFloat(),
-                    muted = t.optBoolean("mute"), solo = t.optBoolean("solo"), offsetMs = t.optInt("offset"),
-                    effects = fxFrom(t.optJSONObject("fx")), createdAt = t.optLong("created"), sourceFile = t.optString("src").takeIf { !t.isNull("src") && it.isNotEmpty() },
-                    trimStartMs = t.optInt("trimStart", 0), trimEndMs = t.optInt("trimEnd", 0), fadeInMs = t.optInt("fadeIn", 0), fadeOutMs = t.optInt("fadeOut", 0), automationEnabled = t.optBoolean("autoOn", false), automationStartVolume = t.optDouble("autoStart", 1.0).toFloat(), automationEndVolume = t.optDouble("autoEnd", 1.0).toFloat(),
-                )
-            },
+            premiumLegacy = legacy,
+            tracks = trackList,
             savedSettings = (0 until saved.length()).map { i ->
                 val s = saved.getJSONObject(i)
                 SavedSetting(
@@ -93,6 +99,6 @@ class ProjectStore(private val context: Context) {
                     effects = fxFrom(s.optJSONObject("fx")),
                 )
             },
-        )
+        ).reconciledPremium()
     }
 }

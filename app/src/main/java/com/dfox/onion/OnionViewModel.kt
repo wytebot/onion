@@ -2,9 +2,19 @@ package com.dfox.onion
 
 import android.app.Application
 import com.dfox.onion.account.BillingApi
+import com.dfox.onion.account.EntitlementCache
 import com.dfox.onion.account.AuthRepo
 import android.app.Activity
 import com.dfox.onion.audio.AacEncoder
+import com.dfox.onion.audio.AudioHost
+import com.dfox.onion.audio.Mp3Encoder
+import com.dfox.onion.export.*
+import com.dfox.onion.recovery.CrashGuard
+import kotlinx.coroutines.sync.withLock
+import com.dfox.onion.audio.PreviewPlayer
+import com.dfox.onion.audio.RenderedPreview
+import com.dfox.onion.audio.renderKey
+import com.dfox.onion.audio.mixMime
 import androidx.core.content.FileProvider
 import android.content.Intent
 import android.content.Context
@@ -54,14 +64,22 @@ data class UiState(
     val proExpiresAt: Long = 0L,
     val usdNgnRate: Double = 1500.0,
     val accountBusy: Boolean = false,
+    val billingPending: Boolean = false,
+    val billingTransactions: List<BillingApi.Transaction> = emptyList(),
+    val billingHistoryAvailable: Boolean = false,
     /** Progress text while a vocal job (polish, choir) runs, else null. */
     val vocalBusy: String? = null,
+    /** Rendered preview: the offline render is being made, or it is playing. */
+    val previewRendering: Boolean = false,
+    val previewPlaying: Boolean = false,
+    /** Export queue as the app sees it; [exporting] is true while any job is queued or rendering. */
+    val exportJobs: List<ExportJob> = emptyList(),
 )
 
 class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ProjectStore(app)
     /** Oboe opens on Dispatchers.IO; the proxy keeps startup from blocking the first screen. */
-    val engine: SwitchingAudioEngine = SwitchingAudioEngine()
+    val engine: SwitchingAudioEngine = AudioHost.engine
     private var openId: String? = null
     private val saveJobs = HashMap<String, Job>()
     val engineState: StateFlow<EngineState> = engine.state
@@ -84,18 +102,25 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     private val auth = AuthRepo(app)
     private val billing = BillingApi(auth)
+    private val proCache = EntitlementCache(app)
+    private var paymentConfirmJob: Job? = null
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            val native = OboeAudioEngine.create()
-            withContext(Dispatchers.Main.immediate) {
-                engine.install(native ?: StubAudioEngine())
-                if (native == null) notify("Native audio could not start on this device")
-            }
+        AudioHost.start()
+        viewModelScope.launch {
+            AudioHost.awaitReady()
+            if (!AudioHost.nativeOk) notify("Native audio could not start on this device")
         }
+        ExportHub.init(app)
+        CrashGuard.install(app) { _ui.value.projects }
+        viewModelScope.launch { ExportHub.jobs.collect { onExportJobs(it) } }
+        if (ExportHub.hasQueued()) ExportService.start(app)   // resume anything interrupted by the last shutdown
         if (auth.signedIn) {
             _ui.update { it.copy(userEmail = auth.email) }
-            applyPro(prefs.getLong("pro_exp", 0L), prefs.getString("pro_plan", null))   // cached grant, honoured only until it expires
+            proCache.read()?.let { cached ->
+                _ui.update { it.copy(usdNgnRate = cached.usdNgnRate) }
+                applyPro(cached.expiresAt, cached.plan)
+            }
             refreshPro()
         }
         audioManager.registerAudioDeviceCallback(deviceCb, Handler(Looper.getMainLooper()))
@@ -107,6 +132,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val list = store.loadAll()
             _ui.update { it.copy(projects = list, loaded = true) }
+            if (CrashGuard.consumeCrashNotice(getApplication())) notify("Onion closed unexpectedly last time. Your projects were saved.")
+            onExportJobs(ExportHub.jobs.value)
         }
     }
 
@@ -155,7 +182,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- projects ----------
     /** [touch] = true moves the project to the top of the library (new/changed content); false keeps its place (slider drags, settings). */
     private fun commit(p: Project, touch: Boolean = true) {
-        val updated = if (touch) p.copy(updated = System.currentTimeMillis()) else p
+        val stamped = if (touch) p.copy(updated = System.currentTimeMillis()) else p
+        val updated = stamped.reconciledPremium()   // drops Pro rows whose track/effect/take dependency is gone
         _ui.update { s ->
             if (touch || s.projects.none { it.id == p.id }) s.copy(projects = listOf(updated) + s.projects.filterNot { it.id == p.id })
             else s.copy(projects = s.projects.map { if (it.id == p.id) updated else it })
@@ -295,16 +323,16 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 1, pr.musicalKey.replace('♯', '#'), pr.scale, tuneStrength, 18f, 0f, 0, 0, false)
             })
         } else {
+            val cardId = "card:${premiumSlug(card.name)}"
             editTrack(pid, tid) { track ->
                 val fx = track.effects.toMutableMap()
                 card.levels.forEach { (key, amount) ->
                     val old = fx[key] ?: EffectState()
                     fx[key] = old.copy(enabled = true, amount = amount, preset = card.presets[key] ?: old.preset, mix = card.mixes[key] ?: old.mix)
                 }
-                track.copy(effects = fx, pan = card.pan ?: if (card.autoPan) 0f else track.pan)
+                if (card.autoPan) fx["autopan"] = EffectState(true, 100, card.presets["autopan"] ?: "Smooth sweep", 100)
+                track.copy(effects = fx, pan = card.pan ?: if (card.autoPan) 0f else track.pan).withPremium(cardId, card.name, PremiumKind.Chain)
             }
-            if (card.autoPan) editTrack(pid, tid) { it.copy(effects = it.effects + ("autopan" to EffectState(true, 100, card.presets["autopan"] ?: "Smooth sweep", 100))) }
-            markPremium(pid)
             notify("${card.name} applied · Pro preview")
         }
     }
@@ -377,50 +405,146 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun togglePlay() { if (engine.state.value.playing) engine.pause() else engine.play() }
 
-    // ---------- export ----------
-    /** Renders every track to a stereo WAV (or AAC .m4a), marks the project finished and opens the share sheet. */
-    fun exportMix(pid: String, format: String, destination: Uri? = null) {
-        val exportProject = project(pid) ?: return
-        if (exportProject.premiumUsed && _ui.value.proPlan == null) { notify("This project uses Onion Pro tools. Preview is free; activate Pro to export."); return }
-        if (engine.state.value.recording) { notify("Stop recording before exporting"); return }
+    // ---------- rendered preview ----------
+    private val preview = RenderedPreview(File(app.cacheDir, "preview"))
+    private val previewPlayer = PreviewPlayer(app).apply {
+        onFinished = { _ui.update { it.copy(previewPlaying = false) } }
+        onFocusLost = { _ui.update { it.copy(previewPlaying = false) } }
+    }
+
+    /**
+     * Plays the mix as the export will render it: the same offline render, FX and automation, not the live engine.
+     * The render is cached by [renderKey], so replaying an unchanged mix starts at once. Preview stays free.
+     */
+    fun togglePreview(pid: String) {
+        if (_ui.value.previewPlaying) { stopPreview(); return }
+        if (_ui.value.previewRendering) return
+        if (engine.state.value.recording) { notify("Stop recording before previewing"); return }
         val p = project(pid) ?: return
-        if (_ui.value.exporting) return
-        if (p.tracks.none { it.audioFile != null }) { notify("Nothing to export yet — record or import a track first"); return }
-        _ui.update { it.copy(exporting = true) }
+        if (p.tracks.none { it.audioFile != null }) { notify("Nothing to preview yet — record or import a track first"); return }
+        engine.stop()
+        _ui.update { it.copy(previewRendering = true) }
         viewModelScope.launch {
-            val ext = if (format == "wav") "wav" else "m4a"
-            val name = p.name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().ifEmpty { "onion-mix" }.take(60)
-            val dir = store.exportDir()
-            val wav = File(dir, if (ext == "wav") "$name.wav" else "$name.render.wav")
-            engine.load(p)                                   // stops the transport and syncs every track into the engine
-            val sec = engine.exportMix(wav)
-            var result: File? = null
-            if (sec != null) {
-                if (ext == "wav") result = wav
-                else {
-                    val m4a = File(dir, "$name.m4a")
-                    val ok = withContext(Dispatchers.Default) { AacEncoder.wavToM4a(wav, m4a) }
-                    wav.delete()
-                    if (ok) result = m4a
+            val key = withContext(Dispatchers.IO) { renderKey(p) }
+            val file = preview.fileFor(key)
+            var ready = preview.isCached(key)
+            if (!ready) {
+                val part = preview.partFor(key)
+                // Same offline renderer as the export. The lock makes a preview wait behind a running export.
+                val sec = AudioHost.renderLock.withLock {
+                    AudioHost.ensureOutput()   // the native output may have been released while idle
+                    withContext(Dispatchers.Main.immediate) { engine.load(p) }   // syncs every track into the engine, as the export does
+                    engine.exportMix(part)
                 }
-            } else wav.delete()
-            val exported = result
-            if (exported == null) {
-                _ui.update { it.copy(exporting = false) }
-                notify("Export failed — check there is free storage and try again")
-                return@launch
+                ready = sec != null && withContext(Dispatchers.IO) { part.renameTo(file) }
+                if (!ready) part.delete()
             }
-            edit(pid) { it.copy(finished = true, mixFormat = ext, mixFile = exported.absolutePath) }
-            if (destination != null) {
-                val copied = withContext(Dispatchers.IO) {
-                    runCatching { getApplication<Application>().contentResolver.openOutputStream(destination, "w")?.use { out -> exported.inputStream().use { input -> input.copyTo(out) } } ?: error("No output stream") }.isSuccess
+            _ui.update { it.copy(previewRendering = false) }
+            if (!ready) { notify("Preview couldn't be rendered — check there is free storage and try again"); return@launch }
+            preview.prune(key)
+            val started = previewPlayer.play(file)
+            _ui.update { it.copy(previewPlaying = started) }
+            if (!started) notify("Couldn't play the rendered preview")
+        }
+    }
+
+    fun stopPreview() {
+        previewPlayer.stop()
+        _ui.update { it.copy(previewPlaying = false) }
+    }
+
+    // ---------- export ----------
+    /** Queues a mix export (WAV, MP3 or M4A). It renders in the background and survives leaving the app. */
+    fun exportMix(pid: String, format: String, destination: Uri? = null) = enqueueExport(pid, format, destination, stems = false)
+
+    /** Queues a stems export: one file per audible track, zipped. Doesn't change the library mix. */
+    fun exportStems(pid: String, format: String, destination: Uri? = null) = enqueueExport(pid, format, destination, stems = true)
+
+    /** Destination for a finished job: a document picked by the user, or the share sheet when null. */
+    private val pendingSaveUri = HashMap<String, Uri>()
+    private val pendingShare = HashSet<String>()
+
+    private fun enqueueExport(pid: String, format: String, destination: Uri?, stems: Boolean) {
+        val p = project(pid) ?: return
+        if (engine.state.value.recording) { notify("Stop recording before exporting"); return }
+        if (p.tracks.none { it.audioFile != null }) { notify("Nothing to export yet — record or import a track first"); return }
+        if (stems && audibleStemTracks(p.tracks).isEmpty()) { notify("No audible tracks to export. Unmute a track or check solo."); return }
+        if (format == "mp3" && !Mp3Encoder.available) { notify("MP3 isn't included in this build. Choose WAV or M4A."); return }
+        stopPreview()
+        viewModelScope.launch {
+            if (p.premiumUsed) {
+                // Never trust a cached/offline entitlement for a premium render. Ask the billing server now.
+                val verified = billing.status()
+                if (verified == null || !verified.active || verified.expiresAt <= verified.serverTime) {
+                    if (verified != null) applyPro(0L, null)
+                    val used = p.premiumFeatureLabels.let { l -> l.take(3).joinToString(", ") + if (l.size > 3) "…" else "" }
+                    notify(if (verified == null) "Connect to the internet to verify Onion Pro before exporting." else "This project uses Onion Pro tools ($used). Preview is free; activate or restore Pro to export.")
+                    return@launch
                 }
-                _ui.update { it.copy(exporting = false) }
-                notify(if (copied) "Saved ${exported.name} to your device" else "Couldn't save to that location. Try another folder.")
-            } else {
-                _ui.update { it.copy(exporting = false) }
-                notify("Exported ${exported.name}")
-                shareFile(exported, if (ext == "wav") "audio/wav" else "audio/mp4")
+                val seen = maxOf(verified.serverTime, proCache.read()?.serverTime ?: 0L)
+                proCache.save(verified.expiresAt, verified.plan?.name, seen, verified.usdNgnRate)
+                applyPro(verified.expiresAt, verified.plan?.name)
+            }
+            // The background job reads the project from disk, so save the current state first.
+            withContext(Dispatchers.IO) { store.save(p) }
+            val job = ExportJob(
+                id = uid(), projectId = pid, projectName = p.name,
+                format = when (format) { "wav" -> "wav"; "mp3" -> "mp3"; else -> "m4a" }, stems = stems,
+                state = JobState.Queued, createdAt = System.currentTimeMillis(),
+            )
+            ExportHub.add(job)
+            if (destination != null) pendingSaveUri[job.id] = destination else pendingShare.add(job.id)
+            ExportService.start(getApplication())
+            notify(if (stems) "Stem export started. It keeps going if you leave the app." else "Export started. It keeps going if you leave the app.")
+        }
+    }
+
+    private val _deepLink = MutableStateFlow<String?>(null)
+    /** Project id from an onion://project link, waiting for the library to load before it opens. */
+    val deepLink: StateFlow<String?> = _deepLink
+    fun openFromLink(projectId: String) { _deepLink.value = projectId }
+    fun consumeDeepLink() { _deepLink.value = null }
+
+    fun cancelExport(jobId: String) = ExportHub.cancelQueued(jobId)
+
+    fun removeExport(jobId: String) = ExportHub.removeFinished(jobId)
+
+    fun retryExport(jobId: String) {
+        ExportHub.update(jobId) { it.copy(state = JobState.Queued, attempts = 0, message = null) }
+        ExportService.start(getApplication())
+    }
+
+    fun shareJob(jobId: String) {
+        val job = ExportHub.jobs.value.firstOrNull { it.id == jobId } ?: return
+        val f = job.file?.let { File(it) }?.takeIf { it.exists() }
+        if (f == null) { notify("That export file is gone. Export again."); return }
+        shareFile(f, if (job.stems) "application/zip" else mixMime(job.format))
+    }
+
+    /** Runs on every queue change. Writes finished mixes back to their project and delivers results the user asked for. */
+    private fun onExportJobs(jobs: List<ExportJob>) {
+        _ui.update { it.copy(exportJobs = jobs, exporting = jobs.any { j -> j.active }) }
+        if (!_ui.value.loaded) return   // projects not read yet; the load completion calls this again
+        // Drop export files nothing refers to any more (old renders, removed jobs, deleted projects).
+        val keep = jobs.mapNotNull { it.file }.toSet() + _ui.value.projects.mapNotNull { it.mixFile }
+        viewModelScope.launch(Dispatchers.IO) { ExportCleanup.sweep(store.exportDir(), keep) }
+        for (job in ExportQueueLogic.pendingApply(jobs)) {
+            edit(job.projectId) { it.copy(finished = true, mixFormat = job.format, mixFile = job.file) }
+            ExportHub.markApplied(job.id)
+        }
+        for (job in jobs) {
+            if (job.state != JobState.Ready) continue
+            val uri = pendingSaveUri.remove(job.id)
+            val share = pendingShare.remove(job.id)
+            val f = job.file?.let { File(it) }
+            if (f == null || (uri == null && !share)) continue
+            if (uri == null) {
+                shareFile(f, if (job.stems) "application/zip" else mixMime(job.format))
+            } else viewModelScope.launch {
+                val copied = withContext(Dispatchers.IO) {
+                    runCatching { getApplication<Application>().contentResolver.openOutputStream(uri, "w")?.use { out -> f.inputStream().use { it.copyTo(out) } } ?: error("No output stream") }.isSuccess
+                }
+                notify(if (copied) "Saved ${f.name} to your device" else "Couldn't save to that location. Try another folder, or share it from Review.")
             }
         }
     }
@@ -446,8 +570,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Pro operations are previewable for free, matching the web app; their use is recorded and export checks server-verified Pro. */
-    private fun markPremium(pid: String) = edit(pid) { it.copy(premiumUsed = true) }
+    // Pro operations are previewable for free, matching the web app. Each use is recorded on the track in the premium
+    // manifest (see PremiumManifest.kt); export checks the manifest and then server-verified Pro.
 
     private fun replaceVocalFile(pid: String, tid: String, label: String, processor: suspend (File, File) -> Boolean, premium: Boolean = true) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
@@ -464,22 +588,24 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             if (!ok) { dst.delete(); _ui.update { it.copy(vocalBusy = null) }; notify("$label could not process this take; the original was kept"); return@launch }
             val duration = DfoxArchive.wavDurationSec(dst) ?: t.durationSec
             if (current != original) current.delete()
-            editTrack(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = original.absolutePath, durationSec = duration) }
-            if (premium) markPremium(pid)
+            editTrack(pid, tid) { tr ->
+                val moved = tr.copy(audioFile = dst.absolutePath, sourceFile = original.absolutePath, durationSec = duration)
+                if (premium) moved.withPremium("render:${premiumSlug(label)}", label, PremiumKind.Render) else moved
+            }
             _ui.update { it.copy(vocalBusy = null) }
             notify("$label complete · original is recoverable")
         }
     }
 
-    /** Native Auto Clean chain: adaptive cleanup, tone/level polish, then key-aware tuning. */
+    /** Native Auto Clean: one float pass (de-clip, spectral denoise, plosive/breath repair, phone-mic fix, level rider, loudness), then key-aware tuning. */
     fun autoClean(pid: String, tid: String) {
         val selected = project(pid)?.tracks?.firstOrNull { it.id == tid }
         if (selected?.audioFile == null || selected.kind == TrackKind.Beat) { notify("Select a recorded vocal first"); return }
         replaceVocalFile(pid, tid, "Auto Clean", { src, dst ->
             val stage = File(dst.parentFile, "${dst.nameWithoutExtension}-stage.wav")
-            val cleaned = NativeBridge.nVocal(src.absolutePath, stage.absolutePath, 0, "", "", .92f, .82f, .12f, 0, 0, false)
+            val cleaned = NativeBridge.nVocal(src.absolutePath, stage.absolutePath, 11, "", "", .75f, .6f, .5f, 0, 0, false)
             val pr = project(pid)
-            val tuned = cleaned && NativeBridge.nVocal(stage.absolutePath, dst.absolutePath, 1, pr?.musicalKey ?: "C", pr?.scale ?: "Major", .88f, 18f, 0f, 0, 0, false)
+            val tuned = cleaned && NativeBridge.nVocal(stage.absolutePath, dst.absolutePath, 1, (pr?.musicalKey ?: "C").replace('♯', '#'), pr?.scale ?: "Major", .88f, 18f, 0f, 0, 0, false)
             stage.delete(); tuned
         })
         val chain = mapOf("compressor" to EffectState(true, 85, "Heavy", 100), "highpass" to EffectState(true, 45, "Vocal rumble cut", 100),
@@ -490,9 +616,22 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         editTrack(pid, tid) { it.copy(effects = it.effects + chain) }
     }
 
-    /** Native adaptive gate/cleanup counterpart for the web Denoise Voice Pro tool. */
+    /** Spectral denoise (STFT Wiener gain, noise profile from the take's quietest frames): the native counterpart of the web Denoise Voice Pro tool. */
     fun denoiseVoice(pid: String, tid: String) = replaceVocalFile(pid, tid, "Denoise Voice", { src, dst ->
-        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 5, "", "", .82f, 0f, 0f, 0, 0, false)
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 6, "", "", .7f, 0f, 0f, 0, 0, false)
+    })
+
+    /** Phone-microphone correction: rumble cut, boxiness and harsh-presence dips, air restore. Pro, like the other one-tap repair tools. */
+    fun phoneMicFix(pid: String, tid: String) = replaceVocalFile(pid, tid, "Phone Mic Fix", { src, dst ->
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 9, "", "", .8f, 0f, 0f, 0, 0, false)
+    })
+
+    /** De-clip, then plosive and breath control. */
+    fun repairTake(pid: String, tid: String) = replaceVocalFile(pid, tid, "Repair Take", { src, dst ->
+        val stage = File(dst.parentFile, "${dst.nameWithoutExtension}-stage.wav")
+        val ok = NativeBridge.nVocal(src.absolutePath, stage.absolutePath, 7, "", "", 0f, 0f, 0f, 0, 0, false) &&
+            NativeBridge.nVocal(stage.absolutePath, dst.absolutePath, 8, "", "", .75f, 0f, 0f, 0, 0, false)
+        stage.delete(); ok
     })
 
     /** Corrects a full vocal take to the project's key and scale, as in the web Auto Key Corrector. */
@@ -503,7 +642,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Free phone workflow: stronger native leveling/peak control. */
     fun autoLevel(pid: String, tid: String) = replaceVocalFile(pid, tid, "Auto Level", { src, dst ->
-        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 0, "", "", .12f, .72f, 0f, 0, 0, false)
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 10, "", "", .85f, 0f, 0f, 0, 0, false)
     }, premium = false)
 
     fun revertPolish(pid: String, tid: String) {
@@ -548,22 +687,67 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- account & Pro ----------
     /** Pro is on only while the server's expiry is in the future; a clock rolled back can't extend it (we remember the latest time seen). */
     private fun applyPro(expiresAt: Long, plan: String?) {
-        val seen = maxOf(prefs.getLong("time_seen", 0L), System.currentTimeMillis())
-        prefs.edit().putLong("time_seen", seen).apply()
+        val cached = proCache.read()
+        val seen = maxOf(cached?.serverTime ?: 0L, System.currentTimeMillis())
+        if (cached != null && seen > cached.serverTime) proCache.save(cached.expiresAt, cached.plan, seen, cached.usdNgnRate)
         val active = expiresAt > seen
         _ui.update { it.copy(proPlan = if (active) PlanId.entries.firstOrNull { p -> p.name.equals(plan, true) } else null, proExpiresAt = if (active) expiresAt else 0L) }
     }
 
-    /** Re-checks Pro with the server (sign-in, app resume, after checkout). Keeps the cached grant when offline. */
+    /** Re-checks Pro with the server (sign-in, app resume, after checkout). A cached grant is display-only offline. */
     fun refreshPro() {
         if (!auth.signedIn) return
         viewModelScope.launch {
-            val st = billing.status() ?: return@launch
-            val was = _ui.value.proPlan
-            prefs.edit().putLong("pro_exp", if (st.active) st.expiresAt else 0L).putString("pro_plan", st.plan?.name).putLong("time_seen", maxOf(st.serverTime, prefs.getLong("time_seen", 0L))).apply()
-            applyPro(if (st.active) st.expiresAt else 0L, st.plan?.name)
-            _ui.update { it.copy(usdNgnRate = st.usdNgnRate) }
-            if (was == null && st.active) notify("Onion Pro is active")
+            val st = billing.status()
+            if (st != null) {
+                val was = _ui.value.proPlan
+                val seen = maxOf(st.serverTime, proCache.read()?.serverTime ?: 0L)
+                proCache.save(if (st.active) st.expiresAt else 0L, st.plan?.name, seen, st.usdNgnRate)
+                applyPro(if (st.active) st.expiresAt else 0L, st.plan?.name)
+                _ui.update { it.copy(usdNgnRate = st.usdNgnRate) }
+                if (was == null && st.active) notify("Onion Pro is active")
+                val pendingAt = prefs.getLong("billing_pending_at", 0L)
+                val previous = prefs.getLong("billing_pending_previous_expiry", 0L)
+                if (pendingAt > 0L && System.currentTimeMillis() - pendingAt < 30 * 60_000L) {
+                    if (st.active && st.expiresAt > previous) {
+                        clearPendingPayment()
+                        notify("Payment confirmed. Onion Pro is now active.")
+                    } else {
+                        _ui.update { it.copy(billingPending = true) }
+                        confirmPendingPayment(previous)
+                    }
+                } else if (pendingAt > 0L) clearPendingPayment()
+            }
+            val history = billing.history()
+            _ui.update { if (history != null) it.copy(billingTransactions = history, billingHistoryAvailable = true) else it.copy(billingHistoryAvailable = false) }
+        }
+    }
+
+    private fun clearPendingPayment() {
+        prefs.edit().remove("billing_pending_at").remove("billing_pending_plan")
+            .remove("billing_pending_previous_expiry").remove("billing_pending_ref").apply()
+        _ui.update { it.copy(billingPending = false) }
+    }
+
+    private fun confirmPendingPayment(previousExpiry: Long) {
+        if (paymentConfirmJob?.isActive == true) return
+        paymentConfirmJob = viewModelScope.launch {
+            var delayMs = 3_000L
+            val deadline = System.currentTimeMillis() + 2 * 60_000L
+            while (System.currentTimeMillis() < deadline && auth.signedIn && prefs.getLong("billing_pending_at", 0L) > 0L) {
+                kotlinx.coroutines.delay(delayMs)
+                val st = billing.status() ?: break
+                val seen = maxOf(st.serverTime, proCache.read()?.serverTime ?: 0L)
+                proCache.save(if (st.active) st.expiresAt else 0L, st.plan?.name, seen, st.usdNgnRate)
+                if (st.active && st.expiresAt > previousExpiry) {
+                    proCache.save(st.expiresAt, st.plan?.name, seen, st.usdNgnRate)
+                    applyPro(st.expiresAt, st.plan?.name)
+                    clearPendingPayment()
+                    notify("Payment confirmed. Onion Pro is now active.")
+                    return@launch
+                }
+                delayMs = (delayMs * 1.5).toLong().coerceAtMost(10_000L)
+            }
         }
     }
 
@@ -583,20 +767,35 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun signOut(activity: Activity?) {
         viewModelScope.launch {
             auth.signOut(activity)
-            prefs.edit().remove("pro_exp").remove("pro_plan").apply()
+            proCache.clear()
+            clearPendingPayment()
             _ui.update { it.copy(userEmail = null, proPlan = null, proExpiresAt = 0L) }
             notify("Signed out")
         }
     }
 
     /** Opens the hosted checkout in the browser; Pro turns on when the server confirms the payment (see [refreshPro] on resume). */
-    fun buy(plan: PlanId, activity: Activity, currency: String = "NGN") {
+    fun buy(plan: PlanId, activity: Activity, currency: String = "USD") {
         if (!auth.signedIn) { signIn(activity); return }
         if (_ui.value.accountBusy) return
         _ui.update { it.copy(accountBusy = true) }
         viewModelScope.launch {
+            val before = billing.status()
+            if (before == null) {
+                notify("Connect to the billing server and try again. We couldn't verify your current Pro status.")
+                _ui.update { it.copy(accountBusy = false) }
+                return@launch
+            }
+            val previousExpiry = if (before.active) before.expiresAt else 0L
             billing.checkout(plan, currency)
-                .onSuccess { url -> runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { notify("No browser available to open checkout") } }
+                .onSuccess { checkout ->
+                    prefs.edit().putLong("billing_pending_at", System.currentTimeMillis())
+                        .putString("billing_pending_plan", plan.name).putLong("billing_pending_previous_expiry", previousExpiry)
+                        .putString("billing_pending_ref", checkout.reference).apply()
+                    _ui.update { it.copy(billingPending = true) }
+                    runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(checkout.url))) }
+                        .onFailure { clearPendingPayment(); notify("No browser available to open checkout") }
+                }
                 .onFailure { notify(it.message ?: "Couldn't start checkout") }
             _ui.update { it.copy(accountBusy = false) }
         }
@@ -604,10 +803,11 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteAccount(activity: Activity?) {
         if (_ui.value.accountBusy) return
+        if (!billing.configured) { notify("Configure the Onion billing API URL before deleting this account."); return }
         _ui.update { it.copy(accountBusy = true) }
         viewModelScope.launch {
             val ok = auth.deleteAccount(billing.base)
-            if (ok) { auth.signOut(activity); prefs.edit().remove("pro_exp").remove("pro_plan").apply(); _ui.update { it.copy(userEmail = null, proPlan = null, proExpiresAt = 0L) }; notify("Account deleted") }
+            if (ok) { auth.signOut(activity); proCache.clear(); clearPendingPayment(); _ui.update { it.copy(userEmail = null, proPlan = null, proExpiresAt = 0L, billingTransactions = emptyList(), billingHistoryAvailable = false) }; notify("Account deleted") }
             else notify("Couldn't delete the account — check your connection and try again")
             _ui.update { it.copy(accountBusy = false) }
         }
@@ -646,6 +846,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         saveJobs.values.forEach { it.cancel() }
         _ui.value.projects.forEach { p -> kotlinx.coroutines.runBlocking { store.save(p) } }
         audioManager.unregisterAudioDeviceCallback(deviceCb)
-        engine.release()
+        previewPlayer.release()
+        engine.stop()   // the engine and any running export belong to the app and keep going
     }
 }

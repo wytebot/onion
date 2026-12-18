@@ -39,5 +39,7 @@ interface AudioEngine {
     fun setLatencyMs(ms: Float?)
     /** Renders the loaded project's tracks (with volume, pan, mute, solo, offsets) to a stereo WAV. Returns its length in seconds, or null. */
     suspend fun exportMix(out: java.io.File): Float?
+    /** Renders one track alone, padded to the full mix length, so stems line up with the mix. Returns its length in seconds, or null. */
+    suspend fun exportStem(trackId: String, out: java.io.File): Float?
     fun release()
 }

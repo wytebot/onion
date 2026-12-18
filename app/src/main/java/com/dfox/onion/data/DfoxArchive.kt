@@ -31,10 +31,10 @@ object DfoxArchive {
             for ((k, e) in t.effects) fx.put(k, JSONObject().put("enabled", e.enabled).put("amount", e.amount).put("mix", DEFAULT_MIX[k] ?: 100).put("preset", e.preset ?: JSONObject.NULL))
             tracks.put(JSONObject().put("id", t.id).put("name", t.name).put("kind", t.kind.name.lowercase())
                 .put("volume", t.volume.toDouble()).put("pan", t.pan.toDouble()).put("muted", t.muted).put("solo", t.solo)
-                .put("offsetMs", t.offsetMs).put("effects", fx).put("audio", "audio/track-$i-clip-0.wav"))
+                .put("offsetMs", t.offsetMs).put("premium", premiumToJson(t.premiumUses)).put("effects", fx).put("audio", "audio/track-$i-clip-0.wav"))
         }
         val manifest = JSONObject().put("format", "DFoxProject").put("version", 2).put("name", p.name).put("updated", p.updated)
-            .put("musicalKey", p.musicalKey).put("musicalScale", p.scale).put("bpm", p.bpm).put("lyrics", p.lyrics).put("premiumUsed", p.premiumUsed).put("tracks", tracks)
+            .put("musicalKey", p.musicalKey).put("musicalScale", p.scale).put("bpm", p.bpm).put("lyrics", p.lyrics).put("premiumUsed", p.premiumUsed).put("premiumLegacy", premiumToJson(p.premiumLegacy)).put("tracks", tracks)
         ZipOutputStream(out.outputStream().buffered()).use { z ->
             z.putNextEntry(ZipEntry("project.json")); z.write(manifest.toString(2).toByteArray()); z.closeEntry()
             for ((i, _, f) in withAudio) {
@@ -72,6 +72,7 @@ object DfoxArchive {
         if (m.optString("format") != "DFoxProject") return null
         val arr = m.optJSONArray("tracks") ?: return null
         val tracks = ArrayList<Track>()
+        val carried = ArrayList<PremiumUse>()
         for (i in 0 until arr.length()) {
             val t = arr.optJSONObject(i) ?: continue
             val path = t.optString("audio").ifEmpty { t.optJSONArray("clips")?.optJSONObject(0)?.optString("audio") ?: "" }
@@ -89,13 +90,19 @@ object DfoxArchive {
                 colorIndex = tracks.size % 6, durationSec = dur, audioFile = f.absolutePath,
                 volume = t.optDouble("volume", 1.0).toFloat().coerceIn(0f, 2f), pan = t.optDouble("pan", 0.0).toFloat().coerceIn(-1f, 1f),
                 muted = t.optBoolean("muted"), solo = t.optBoolean("solo"), offsetMs = t.optInt("offsetMs").coerceIn(-2000, 2000), effects = fx,
+                // Chain uses stay with the track. Render uses are baked into the archived audio and the untouched take is not archived, so they move to the project level.
+                premiumUses = premiumFromJson(t.optJSONArray("premium")).filter { it.kind == PremiumKind.Chain },
             )
+            carried += premiumFromJson(t.optJSONArray("premium")).filter { it.kind != PremiumKind.Chain }
         }
         if (tracks.isEmpty()) return null
+        // Project-level rows: explicit ones, render uses from tracks, and a legacy row for web/older archives that only carry the flag.
+        var legacy = (premiumFromJson(m.optJSONArray("premiumLegacy")) + carried.map { it.copy(id = "imported:${it.id}", kind = PremiumKind.Legacy) }).distinctBy { it.id }
+        if (m.optBoolean("premiumUsed", false) && legacy.isEmpty() && tracks.none { it.premiumUses.isNotEmpty() }) legacy = listOf(legacyPremiumUse())
         return Project(
             id = projectId, name = m.optString("name", "Imported project").take(128).ifEmpty { "Imported project" }, tracks = tracks,
-            bpm = m.optInt("bpm", 120).coerceIn(40, 240), musicalKey = m.optString("musicalKey", "C"), scale = m.optString("musicalScale", "Major"), lyrics = m.optString("lyrics", ""), premiumUsed = m.optBoolean("premiumUsed", false),
-        )
+            bpm = m.optInt("bpm", 120).coerceIn(40, 240), musicalKey = m.optString("musicalKey", "C"), scale = m.optString("musicalScale", "Major"), lyrics = m.optString("lyrics", ""), premiumLegacy = legacy,
+        ).reconciledPremium()
     }
 
     /** Length of a PCM/float WAV from its header (works for files with a header left unfinalised). */

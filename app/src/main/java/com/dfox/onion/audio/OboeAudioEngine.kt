@@ -267,6 +267,13 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         return seconds.takeIf { it > 0f }
     }
 
+    override suspend fun exportStem(trackId: String, out: File): Float? {
+        val h = handle.takeIf { it != 0L } ?: return null
+        if (_state.value.recording) return null
+        val seconds = withContext(loader) { NativeBridge.nExportStem(h, trackId, out.absolutePath) }
+        return seconds.takeIf { it > 0f }
+    }
+
     override suspend fun calibrate(): Float? {
         val h = handle.takeIf { it != 0L } ?: return null
         if (_state.value.recording || _state.value.playing) return null

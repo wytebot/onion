@@ -33,8 +33,15 @@ object NativeBridge {
     /** Blocking ~2.5 s: plays 6 clicks and measures output+input delay in ms, or -1 if it couldn't hear them. Call off the main thread. */
     external fun nCalibrate(h: Long): Float
     external fun nSetFx(h: Long, trackId: String, key: String, enabled: Boolean, amount: Float, mix: Float, preset: String)
-    /** Offline vocal tool, blocking. op: 0 polish(a=clean,b=power,c=width) 1 autotune(a=strength,b=retune ms) 2 harmony(i1=degrees,i2=octaves,fixed,a=semitones) 3 pitch shift(a=semitones) 4 speed+pitch(a=rate) 5 adaptive noise reduction(a=strength). */
+    /** Offline vocal tool, blocking. op: 0 polish(a=clean,b=power,c=width) 1 autotune(a=strength,b=retune ms) 2 harmony(i1=degrees,i2=octaves,fixed,a=semitones) 3 pitch shift(a=semitones) 4 speed+pitch(a=rate) 5 adaptive noise reduction(a=strength) 6 spectral denoise(a=strength) 7 de-clip 8 plosive+breath repair(a=amount) 9 phone-mic correction(a=amount) 10 level rider(a=amount) 11 Auto Clean chain(a=denoise,b=phone,c=loudness). */
     external fun nVocal(src: String, dst: String, op: Int, key: String, scale: String, a: Float, b: Float, c: Float, i1: Int, i2: Int, fixed: Boolean): Boolean
     /** Blocking offline render of every loaded track to a stereo 16-bit WAV. Returns seconds, or -1. Call off the main thread. */
     external fun nExportMix(h: Long, path: String): Float
+    /** Blocking offline render of one track alone (full mix length) to a stereo 16-bit WAV. Returns seconds, or -1. Call off the main thread. */
+    external fun nExportStem(h: Long, trackId: String, path: String): Float
+
+    /** True when this build of libonion_audio.so contains an MP3 encoder (LAME). */
+    external fun nMp3Available(): Boolean
+    /** Blocking: encodes one of our 16-bit WAV renders to MP3 at kbps (128, 192, 256 or 320). Call off the main thread. */
+    external fun nEncodeMp3(src: String, dst: String, kbps: Int): Boolean
 }

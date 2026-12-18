@@ -49,6 +49,15 @@ fun OnionApp(vm: OnionViewModel) {
 
     fun go(route: String) { nav.navigate(route) { launchSingleTop = true } }
 
+    val link by vm.deepLink.collectAsStateWithLifecycle()
+    LaunchedEffect(link, ui.loaded) {
+        val id = link ?: return@LaunchedEffect
+        if (!ui.loaded) return@LaunchedEffect
+        vm.consumeDeepLink()
+        if (ui.projects.any { it.id == id }) { vm.openProject(id); go(Routes.review(id)) }
+        else vm.notify("That project isn't on this device.")
+    }
+
     Scaffold(
         containerColor = C.Bg,
         snackbarHost = { SnackbarHost(snack) },

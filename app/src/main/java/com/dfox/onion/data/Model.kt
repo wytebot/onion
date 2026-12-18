@@ -32,6 +32,8 @@ data class Track(
     val automationEnabled: Boolean = false,
     val automationStartVolume: Float = 1f,
     val automationEndVolume: Float = 1f,
+    /** Pro features this track currently depends on; see PremiumManifest.kt. Copied with the track on duplicate/split. */
+    val premiumUses: List<PremiumUse> = emptyList(),
 )
 
 data class SavedSetting(
@@ -58,10 +60,21 @@ data class Project(
     /** Exported mix inside app storage; lets a finished project play from the library. */
     val mixFile: String? = null,
     val mixFormat: String? = null,
-    /** Set when a Pro-only tool/preset has been used; free users may preview, but need Pro to export the mix. */
-    val premiumUsed: Boolean = false,
+    /** Project-level Pro rows with no track to attach to (legacy flag, web import). Track-level uses live on [Track.premiumUses]. */
+    val premiumLegacy: List<PremiumUse> = emptyList(),
 ) {
+    /** Free users may preview, but need server-verified Pro to export when this is true. Derived from the manifest. */
+    val premiumUsed: Boolean get() = premiumLegacy.isNotEmpty() || tracks.any { it.premiumUses.isNotEmpty() }
     val lengthSec: Float get() = tracks.maxOfOrNull { (it.durationSec - (it.trimStartMs + it.trimEndMs) / 1000f).coerceAtLeast(0f) + it.offsetMs / 1000f }?.coerceAtLeast(0f) ?: 0f
+}
+
+/**
+ * Tracks that get their own stem: the ones the mix actually plays. If any track is soloed, only soloed tracks play;
+ * otherwise every unmuted track plays. Tracks with no audio are skipped.
+ */
+fun audibleStemTracks(tracks: List<Track>): List<Track> {
+    val anySolo = tracks.any { it.solo }
+    return tracks.filter { it.audioFile != null && (if (anySolo) it.solo else !it.muted) }
 }
 
 enum class PlanId { Daily, Weekly, Monthly, Yearly }

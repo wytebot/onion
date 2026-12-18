@@ -1,38 +1,70 @@
 package com.dfox.onion.account
 
 import com.dfox.onion.BuildConfig
+import com.dfox.onion.data.PLANS
 import com.dfox.onion.data.PlanId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.net.URL
 
-/** Client for the server contract in BILLING-SERVER.md. The app never grants Pro itself: it only reads what the server says. */
+/** Native client for Onion's web billing contract. The server is always authoritative for money and entitlement. */
 class BillingApi(private val auth: AuthRepo) {
     data class Status(val active: Boolean, val plan: PlanId?, val expiresAt: Long, val serverTime: Long, val usdNgnRate: Double)
+    data class Checkout(val url: String, val reference: String?)
+    data class Transaction(val reference: String, val plan: String, val amount: Double, val currency: String, val status: String, val createdAt: Long, val paidAt: Long, val expiresAt: Long)
 
-    val base: String get() = BuildConfig.API_BASE_URL
+    val base: String get() = BuildConfig.API_BASE_URL.trimEnd('/')
     val configured: Boolean get() = base.startsWith("https://") && !base.contains("YOUR-DOMAIN")
 
-    /** Null when the server couldn't be reached or the user is signed out. */
+    private suspend fun tokenOrThrow(): String = auth.token() ?: throw IllegalStateException("Sign in first")
+    private fun message(reply: Http.Reply, fallback: String): String = reply.json()?.optString("message")?.takeIf { it.isNotBlank() } ?: fallback
+
+    /** Null means offline/unavailable; an inactive server reply is a definite no. */
     suspend fun status(): Status? {
         if (!configured) return null
         val t = auth.token() ?: return null
         return withContext(Dispatchers.IO) {
             val r = Http.get("$base/api/billing/status", t); val j = r.json()
             if (!r.ok || j == null) return@withContext null
-            val exp = j.optLong("expiresAt", 0); val now = j.optLong("serverTime", System.currentTimeMillis())
-            Status(active = exp > now && j.optBoolean("active", false), plan = PlanId.entries.firstOrNull { it.name.equals(j.optString("plan"), true) }, expiresAt = exp, serverTime = now, usdNgnRate = j.optDouble("usdNgnRate", 1500.0).takeIf { it > 0 } ?: 1500.0)
+            val exp = j.optLong("expiresAt", 0L)
+            val now = j.optLong("serverTime", System.currentTimeMillis())
+            Status(j.optBoolean("active", false) && exp > now,
+                PlanId.entries.firstOrNull { it.name.equals(j.optString("plan"), true) }, exp, now,
+                j.optDouble("usdNgnRate", 1500.0).takeIf { it > 0 } ?: 1500.0)
         }
     }
 
-    /** Returns the hosted checkout URL, or an error message. */
-    suspend fun checkout(plan: PlanId, currency: String = "NGN"): Result<String> {
+    /** Server creates and prices the hosted order; no amount is accepted from this client. */
+    suspend fun checkout(plan: PlanId, currency: String = "USD"): Result<Checkout> {
         if (!configured) return Result.failure(IllegalStateException("Billing server isn't configured in this build"))
-        val t = auth.token() ?: return Result.failure(IllegalStateException("Sign in first"))
+        val t = runCatching { tokenOrThrow() }.getOrElse { return Result.failure(it) }
         return withContext(Dispatchers.IO) {
-            val r = Http.postJson("$base/api/billing/checkout", JSONObject().put("plan", plan.name.lowercase()).put("currency", if (currency == "USD") "USD" else "NGN"), t)
-            val url = r.json()?.optString("checkoutUrl").orEmpty()
-            if (r.ok && url.startsWith("https://")) Result.success(url) else Result.failure(IllegalStateException("Couldn't start checkout (${r.code})"))
+            val r = Http.postJson("$base/api/billing/checkout", JSONObject()
+                .put("plan", plan.name.lowercase())
+                .put("currency", if (currency.equals("USD", true)) "USD" else "NGN")
+                .put("nativeApp", true), t)
+            val j = r.json()
+            val raw = j?.optString("checkoutUrl").orEmpty()
+            val safe = runCatching { URL(raw) }.getOrNull()
+            if (r.ok && safe?.protocol == "https") Result.success(Checkout(raw, j?.optString("txRef")?.takeIf { it.isNotBlank() }))
+            else Result.failure(IllegalStateException(message(r, "Couldn't start checkout (${r.code})")))
         }
     }
+
+    suspend fun history(): List<Transaction>? {
+        if (!configured) return null
+        val t = auth.token() ?: return null
+        return withContext(Dispatchers.IO) {
+            val r = Http.get("$base/api/billing/history", t); val j = r.json()
+            if (!r.ok || j == null) return@withContext null
+            val rows = j.optJSONArray("transactions") ?: return@withContext emptyList()
+            (0 until rows.length()).mapNotNull { i -> runCatching {
+                val o = rows.getJSONObject(i)
+                Transaction(o.optString("reference"), o.optString("plan"), o.optDouble("amount"), o.optString("currency", "NGN"), o.optString("status"), o.optLong("createdAt"), o.optLong("paidAt"), o.optLong("expiresAt"))
+            }.getOrNull() }
+        }
+    }
+
+    fun priceUsd(plan: PlanId): Double = PLANS.first { it.id == plan }.usd
 }
