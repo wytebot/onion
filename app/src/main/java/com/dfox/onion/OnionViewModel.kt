@@ -1,0 +1,651 @@
+package com.dfox.onion
+
+import android.app.Application
+import com.dfox.onion.account.BillingApi
+import com.dfox.onion.account.AuthRepo
+import android.app.Activity
+import com.dfox.onion.audio.AacEncoder
+import androidx.core.content.FileProvider
+import android.content.Intent
+import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import com.dfox.onion.audio.Headphones
+import com.dfox.onion.audio.NativeBridge
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dfox.onion.audio.AudioEngine
+import com.dfox.onion.audio.AudioImporter
+import com.dfox.onion.audio.OboeAudioEngine
+import com.dfox.onion.audio.EngineState
+import com.dfox.onion.audio.StubAudioEngine
+import com.dfox.onion.audio.SwitchingAudioEngine
+import com.dfox.onion.data.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class UiState(
+    val loaded: Boolean = false,
+    val projects: List<Project> = emptyList(),
+    val query: String = "",
+    val selectedTrackId: String? = null,
+    val armedTrackId: String? = null,
+    val message: String? = null,
+    val hapticsOn: Boolean = true,
+    val metronomeOn: Boolean = false,
+    val monitorOn: Boolean = false,
+    /** Signed-in Google account (milestone 3). Null = signed out. */
+    val userEmail: String? = null,
+    val proPlan: PlanId? = null,
+    /** Measured mic round trip in ms (null = automatic estimate). */
+    val latencyMs: Float? = null,
+    val calibrating: Boolean = false,
+    val exporting: Boolean = false,
+    val proExpiresAt: Long = 0L,
+    val usdNgnRate: Double = 1500.0,
+    val accountBusy: Boolean = false,
+    /** Progress text while a vocal job (polish, choir) runs, else null. */
+    val vocalBusy: String? = null,
+)
+
+class OnionViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = ProjectStore(app)
+    /** Oboe opens on Dispatchers.IO; the proxy keeps startup from blocking the first screen. */
+    val engine: SwitchingAudioEngine = SwitchingAudioEngine()
+    private var openId: String? = null
+    private val saveJobs = HashMap<String, Job>()
+    val engineState: StateFlow<EngineState> = engine.state
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui
+
+    private val prefs = app.getSharedPreferences("onion_prefs", Context.MODE_PRIVATE)
+    private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val deviceCb = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            // Unplugged mid-take: stop feeding the mic into the speaker straight away.
+            if (_ui.value.monitorOn && !Headphones.connected(audioManager)) {
+                _ui.update { it.copy(monitorOn = false) }
+                engine.setMonitor(false)
+                notify("Headphones disconnected — input monitoring turned off")
+            }
+        }
+    }
+
+    private val auth = AuthRepo(app)
+    private val billing = BillingApi(auth)
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val native = OboeAudioEngine.create()
+            withContext(Dispatchers.Main.immediate) {
+                engine.install(native ?: StubAudioEngine())
+                if (native == null) notify("Native audio could not start on this device")
+            }
+        }
+        if (auth.signedIn) {
+            _ui.update { it.copy(userEmail = auth.email) }
+            applyPro(prefs.getLong("pro_exp", 0L), prefs.getString("pro_plan", null))   // cached grant, honoured only until it expires
+            refreshPro()
+        }
+        audioManager.registerAudioDeviceCallback(deviceCb, Handler(Looper.getMainLooper()))
+        if (prefs.contains("latency_ms")) {
+            val ms = prefs.getFloat("latency_ms", -1f).takeIf { it >= 0f }
+            _ui.update { it.copy(latencyMs = ms) }
+            engine.setLatencyMs(ms)
+        }
+        viewModelScope.launch {
+            val list = store.loadAll()
+            _ui.update { it.copy(projects = list, loaded = true) }
+        }
+    }
+
+    fun project(id: String?): Project? = _ui.value.projects.firstOrNull { it.id == id }
+    fun notify(msg: String?) = _ui.update { it.copy(message = msg) }
+    fun setQuery(q: String) = _ui.update { it.copy(query = q) }
+    fun toggleHaptics() = _ui.update { it.copy(hapticsOn = !it.hapticsOn) }
+    fun toggleMonitor() {
+        val turnOn = !_ui.value.monitorOn
+        if (turnOn && !Headphones.connected(audioManager)) { notify("Plug in headphones first — monitoring through the speaker would feed back"); return }
+        _ui.update { it.copy(monitorOn = turnOn) }
+        engine.setMonitor(turnOn)
+    }
+
+    /** Plays a few clicks through the speaker and times how long they take to come back through the mic. */
+    fun calibrateMic() {
+        val s = _ui.value
+        if (s.calibrating) return
+        if (engine.state.value.recording || engine.state.value.playing) { notify("Stop playback first"); return }
+        if (Headphones.connected(audioManager)) { notify("Unplug headphones — the phone's mic has to hear its own speaker"); return }
+        _ui.update { it.copy(calibrating = true) }
+        viewModelScope.launch {
+            val ms = engine.calibrate()
+            _ui.update { it.copy(calibrating = false, latencyMs = ms ?: it.latencyMs) }
+            if (ms == null) notify("Couldn't hear the clicks. Raise the volume, hold the speaker near the mic and try again in a quiet room")
+            else {
+                engine.setLatencyMs(ms)
+                prefs.edit().putFloat("latency_ms", ms).apply()
+                notify("Mic timing set: ${ms.toInt()} ms")
+            }
+        }
+    }
+    fun resetCalibration() {
+        prefs.edit().remove("latency_ms").apply()
+        _ui.update { it.copy(latencyMs = null) }
+        engine.setLatencyMs(null)
+        notify("Mic timing back to automatic")
+    }
+    fun toggleMetronome() {
+        _ui.update { it.copy(metronomeOn = !it.metronomeOn) }
+        engine.setMetronome(_ui.value.metronomeOn, project(openId)?.bpm ?: 120)
+    }
+    fun selectTrack(id: String?) = _ui.update { it.copy(selectedTrackId = id) }
+    fun seekTo(seconds: Float) { engine.seek(seconds.coerceAtLeast(0f)) }
+
+    // ---------- projects ----------
+    /** [touch] = true moves the project to the top of the library (new/changed content); false keeps its place (slider drags, settings). */
+    private fun commit(p: Project, touch: Boolean = true) {
+        val updated = if (touch) p.copy(updated = System.currentTimeMillis()) else p
+        _ui.update { s ->
+            if (touch || s.projects.none { it.id == p.id }) s.copy(projects = listOf(updated) + s.projects.filterNot { it.id == p.id })
+            else s.copy(projects = s.projects.map { if (it.id == p.id) updated else it })
+        }
+        if (updated.id == openId) engine.update(updated)
+        // Debounced: a slider drag fires dozens of edits a second; write the latest one shortly after it settles.
+        saveJobs[updated.id]?.cancel()
+        saveJobs[updated.id] = viewModelScope.launch { delay(250); store.save(project(updated.id) ?: updated) }
+    }
+    /** Edits a project in place (see [commit] for [touch]). */
+    private fun edit(id: String, touch: Boolean = false, f: (Project) -> Project) { project(id)?.let { commit(f(it), touch) } }
+
+    fun newProject(): String {
+        val n = _ui.value.projects.size + 1
+        val p = Project(name = "Untitled $n")
+        commit(p); return p.id
+    }
+    fun rename(id: String, name: String) = edit(id) { it.copy(name = name.trim().take(128).ifEmpty { it.name }) }
+    fun duplicate(id: String) = project(id)?.let { commit(it.copy(id = uid(), name = "${it.name} copy", finished = false, mixFile = null)) }
+    fun delete(id: String) {
+        saveJobs.remove(id)?.cancel()
+        if (openId == id) openId = null
+        _ui.update { s -> s.copy(projects = s.projects.filterNot { it.id == id }) }
+        viewModelScope.launch { store.delete(id) }
+    }
+    fun setFinished(id: String, v: Boolean) = edit(id) { it.copy(finished = v) }
+    fun setBpm(id: String, bpm: Int) = edit(id) { it.copy(bpm = bpm.coerceIn(40, 240)) }
+    fun setKey(id: String, key: String, scale: String) = edit(id) { it.copy(musicalKey = key, scale = scale) }
+    fun setLyrics(id: String, text: String) = edit(id) { it.copy(lyrics = text) }
+    fun openProject(id: String) { openId = id; project(id)?.let { engine.load(it) }; _ui.update { it.copy(selectedTrackId = it.selectedTrackId.takeIf { sel -> project(id)?.tracks?.any { t -> t.id == sel } == true }) } }
+
+    // ---------- tracks ----------
+    private fun editTrack(pid: String, tid: String, f: (Track) -> Track) =
+        edit(pid) { p -> p.copy(tracks = p.tracks.map { if (it.id == tid) f(it) else it }) }
+
+    fun addTrack(pid: String, name: String, kind: TrackKind, durationSec: Float = 0f, file: String? = null): String? {
+        val p = project(pid) ?: return null
+        val t = Track(name = name, kind = kind, colorIndex = p.tracks.size % 6, durationSec = durationSec, audioFile = file)
+        commit(p.copy(tracks = p.tracks + t))
+        _ui.update { it.copy(selectedTrackId = t.id) }
+        return t.id
+    }
+    fun importAudio(pid: String, uri: Uri, asBeat: Boolean) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val name = withContext(Dispatchers.IO) {
+                runCatching {
+                    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()?.substringBeforeLast('.')
+            } ?: "Imported audio"
+            notify("Importing “$name”…")
+            val dest = File(store.audioDir(pid), "import-${System.currentTimeMillis()}.wav")
+            withContext(Dispatchers.IO) { runCatching { AudioImporter.toWav(ctx, uri, dest) } }
+                .onSuccess { dur ->
+                    addTrack(pid, name, if (asBeat) TrackKind.Beat else TrackKind.Vocal, dur, dest.absolutePath)
+                    notify("Added “$name”")
+                }
+                .onFailure { dest.delete(); notify("Couldn't read that audio file") }
+        }
+    }
+    fun removeTrack(pid: String, tid: String) = edit(pid, touch = true) { p -> p.copy(tracks = p.tracks.filterNot { it.id == tid }) }
+    fun renameTrack(pid: String, tid: String, name: String) = editTrack(pid, tid) { it.copy(name = name.trim().ifEmpty { it.name }) }
+    fun setVolume(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(volume = v.coerceIn(0f, 1.5f)) }
+    fun setPan(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(pan = v.coerceIn(-1f, 1f)) }
+    fun toggleMute(pid: String, tid: String) = editTrack(pid, tid) { it.copy(muted = !it.muted) }
+    fun toggleSolo(pid: String, tid: String) = editTrack(pid, tid) { it.copy(solo = !it.solo) }
+    fun setOffset(pid: String, tid: String, ms: Int) = editTrack(pid, tid) { it.copy(offsetMs = ms.coerceIn(-2000, 2000)) }
+    fun nudgeOffset(pid: String, tid: String, deltaMs: Int) = editTrack(pid, tid) { it.copy(offsetMs = (it.offsetMs + deltaMs).coerceIn(-2000, 2000)) }
+    fun setClipEdits(pid: String, tid: String, startMs: Int? = null, endMs: Int? = null, fadeInMs: Int? = null, fadeOutMs: Int? = null) = editTrack(pid, tid) { t ->
+        val maxMs = (t.durationSec * 1000).toInt().coerceAtLeast(0)
+        val start = (startMs ?: t.trimStartMs).coerceIn(0, maxMs)
+        val end = (endMs ?: t.trimEndMs).coerceIn(0, (maxMs - start).coerceAtLeast(0))
+        t.copy(trimStartMs = start, trimEndMs = end,
+            fadeInMs = (fadeInMs ?: t.fadeInMs).coerceIn(0, (maxMs - start - end).coerceAtLeast(0)),
+            fadeOutMs = (fadeOutMs ?: t.fadeOutMs).coerceIn(0, (maxMs - start - end).coerceAtLeast(0)))
+    }
+    fun splitTrack(pid: String, tid: String) = edit(pid, touch = true) { p ->
+        val t = p.tracks.firstOrNull { it.id == tid } ?: return@edit p
+        val available = (t.durationSec * 1000).toInt() - t.trimStartMs - t.trimEndMs
+        if (available < 1000) return@edit p
+        val cut = available / 2
+        val left = t.copy(trimEndMs = t.trimEndMs + available - cut, fadeOutMs = 0)
+        val right = t.copy(id = uid(), name = "${t.name} (part 2)", offsetMs = t.offsetMs + cut, trimStartMs = t.trimStartMs + cut, fadeInMs = 0, createdAt = System.currentTimeMillis())
+        p.copy(tracks = p.tracks.flatMap { if (it.id == tid) listOf(left, right) else listOf(it) })
+    }
+    fun moveTrack(pid: String, tid: String, direction: Int) = edit(pid, touch = true) { p ->
+        val i = p.tracks.indexOfFirst { it.id == tid }; val j = (i + direction).coerceIn(0, p.tracks.lastIndex)
+        if (i < 0 || i == j) p else p.copy(tracks = p.tracks.toMutableList().also { val v = it.removeAt(i); it.add(j, v) })
+    }
+    fun mergeSplitPart(pid: String, tid: String) {
+        val p = project(pid) ?: return
+        val i = p.tracks.indexOfFirst { it.id == tid }
+        if (i < 0 || i >= p.tracks.lastIndex) { notify("No following split part to merge"); return }
+        val a = p.tracks[i]; val b = p.tracks[i + 1]
+        val aLen = (a.durationSec * 1000).toInt() - a.trimStartMs - a.trimEndMs
+        val adjacent = a.audioFile != null && a.audioFile == b.audioFile && b.offsetMs == a.offsetMs + aLen
+        if (!adjacent) { notify("The next track is not the matching adjacent split part"); return }
+        val merged = a.copy(trimEndMs = b.trimEndMs, fadeOutMs = b.fadeOutMs)
+        commit(p.copy(tracks = p.tracks.filterNot { it.id == b.id }.map { if (it.id == a.id) merged else it }))
+        notify("Split clips merged")
+    }
+    fun setAutomation(pid: String, tid: String, enabled: Boolean? = null, start: Float? = null, end: Float? = null) = editTrack(pid, tid) { t ->
+        t.copy(automationEnabled = enabled ?: t.automationEnabled, automationStartVolume = (start ?: t.automationStartVolume).coerceIn(0f, 1.5f), automationEndVolume = (end ?: t.automationEndVolume).coerceIn(0f, 1.5f))
+    }
+    fun arm(tid: String?) = _ui.update { it.copy(armedTrackId = if (it.armedTrackId == tid) null else tid) }
+    fun duplicateTrack(pid: String, tid: String) = edit(pid, touch = true) { p ->
+        val t = p.tracks.firstOrNull { it.id == tid } ?: return@edit p
+        p.copy(tracks = p.tracks + t.copy(id = uid(), name = "${t.name} copy", createdAt = System.currentTimeMillis()))
+    }
+
+    // ---------- effects ----------
+    fun toggleEffect(pid: String, tid: String, key: String) = editTrack(pid, tid) { t ->
+        val cur = t.effects[key] ?: EffectState()
+        t.copy(effects = t.effects + (key to cur.copy(enabled = !cur.enabled)))
+    }
+    fun setEffectAmount(pid: String, tid: String, key: String, amount: Int) = editTrack(pid, tid) { t ->
+        val cur = t.effects[key] ?: EffectState()
+        t.copy(effects = t.effects + (key to cur.copy(enabled = true, amount = amount.coerceIn(0, 100))))   // the preset stays selected: it decides the character, Amount only its strength
+    }
+    fun applyPreset(pid: String, tid: String, key: String, preset: String) = editTrack(pid, tid) { t ->
+        val cur = t.effects[key] ?: EffectState()
+        t.copy(effects = t.effects + (key to cur.copy(enabled = true, preset = preset, amount = (PRESET_AMOUNT[preset] ?: cur.amount).coerceIn(0, 100))))
+    }
+    fun setEffectMix(pid: String, tid: String, key: String, mix: Int) = editTrack(pid, tid) { t ->
+        val cur = t.effects[key] ?: EffectState()
+        t.copy(effects = t.effects + (key to cur.copy(enabled = true, mix = mix.coerceIn(0, 100))))
+    }
+    fun applyPhoneProCard(pid: String, tid: String, card: PhoneProCard) {
+        val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
+        if (t.kind == TrackKind.Beat) { notify("Premium vocal cards are for vocal tracks"); return }
+        val tuneStrength = card.tuneStrength
+        if (tuneStrength != null) {
+            replaceVocalFile(pid, tid, card.name, { src, dst ->
+                val pr = project(pid) ?: return@replaceVocalFile false
+                NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 1, pr.musicalKey.replace('♯', '#'), pr.scale, tuneStrength, 18f, 0f, 0, 0, false)
+            })
+        } else {
+            editTrack(pid, tid) { track ->
+                val fx = track.effects.toMutableMap()
+                card.levels.forEach { (key, amount) ->
+                    val old = fx[key] ?: EffectState()
+                    fx[key] = old.copy(enabled = true, amount = amount, preset = card.presets[key] ?: old.preset, mix = card.mixes[key] ?: old.mix)
+                }
+                track.copy(effects = fx, pan = card.pan ?: if (card.autoPan) 0f else track.pan)
+            }
+            if (card.autoPan) editTrack(pid, tid) { it.copy(effects = it.effects + ("autopan" to EffectState(true, 100, card.presets["autopan"] ?: "Smooth sweep", 100))) }
+            markPremium(pid)
+            notify("${card.name} applied · Pro preview")
+        }
+    }
+
+    fun applyGenre(pid: String, tid: String, preset: GenrePreset) {
+        val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
+        if (t.kind == TrackKind.Beat) { notify("Genre presets are for voice tracks, not the beat"); return }
+        editTrack(pid, tid) { it.copy(effects = applyGenrePreset(it.effects, preset)) }
+        notify("${preset.name} applied")
+    }
+    fun resetTrackEffects(pid: String, tid: String) = editTrack(pid, tid) { it.copy(effects = emptyMap(), volume = 1f, pan = 0f) }
+    fun resetAllTracks(pid: String) = edit(pid) { p -> p.copy(tracks = p.tracks.map { it.copy(effects = emptyMap(), volume = 1f, pan = 0f) }) }
+
+    // ---------- saved settings ----------
+    fun saveAllSettings(pid: String) = edit(pid) { p ->
+        val snaps = p.tracks.map { SavedSetting(trackId = it.id, trackName = it.name, volume = it.volume, pan = it.pan, effects = it.effects) }
+        p.copy(savedSettings = (snaps + p.savedSettings).take(60))
+    }
+    fun restoreSetting(pid: String, s: SavedSetting) = editTrack(pid, s.trackId) { it.copy(volume = s.volume, pan = s.pan, effects = s.effects) }
+    fun deleteSetting(pid: String, id: String) = edit(pid) { p -> p.copy(savedSettings = p.savedSettings.filterNot { it.id == id }) }
+
+    // ---------- recording / transport ----------
+    private var stoppingRecording = false
+    private var startingRecording = false
+    private var cancelRecordStart = false
+    fun toggleRecord(pid: String) {
+        if (engine.state.value.recording) {
+            // Finalising WAV flushes and joins the disk-writer thread. Never do that on the UI thread.
+            if (stoppingRecording) return
+            stoppingRecording = true
+            notify("Finishing recording…")
+            viewModelScope.launch {
+                val take = withContext(Dispatchers.IO) { engine.stopRecording() }
+                stoppingRecording = false
+                if (take.file == null) { notify("Nothing was recorded"); return@launch }
+                val n = (project(pid)?.tracks?.count { it.kind == TrackKind.Vocal } ?: 0) + 1
+                addTrack(pid, "Vocal $n", TrackKind.Vocal, take.durationSec, take.file)
+                notify("Recording saved")
+            }
+        } else {
+            if (startingRecording || stoppingRecording) return
+            val hp = Headphones.connected(audioManager)
+            if (_ui.value.monitorOn && !hp) {
+                _ui.update { it.copy(monitorOn = false) }
+                notify("Input monitoring is off — no headphones detected")
+            }
+            startingRecording = true
+            cancelRecordStart = false
+            viewModelScope.launch {
+                // Opening Android's input stream can block while the audio route is negotiated.
+                val started = withContext(Dispatchers.IO) { engine.startRecording(store.audioDir(pid), _ui.value.monitorOn && hp) }
+                startingRecording = false
+                if (!started) { cancelRecordStart = false; notify("Couldn't open the microphone") }
+                else if (cancelRecordStart) {
+                    cancelRecordStart = false
+                    val take = withContext(Dispatchers.IO) { engine.stopRecording() }
+                    if (take.file != null) {
+                        val n = (project(pid)?.tracks?.count { it.kind == TrackKind.Vocal } ?: 0) + 1
+                        addTrack(pid, "Vocal $n", TrackKind.Vocal, take.durationSec, take.file)
+                    }
+                    notify("Recording saved")
+                }
+            }
+        }
+    }
+    /** Stop button / leaving the Studio: a running recording is finished and kept as a take, never silently dropped. */
+    fun stopAll(pid: String) {
+        if (startingRecording) { cancelRecordStart = true; return }
+        if (engine.state.value.recording) toggleRecord(pid) else engine.stop()
+    }
+    fun togglePlay() { if (engine.state.value.playing) engine.pause() else engine.play() }
+
+    // ---------- export ----------
+    /** Renders every track to a stereo WAV (or AAC .m4a), marks the project finished and opens the share sheet. */
+    fun exportMix(pid: String, format: String, destination: Uri? = null) {
+        val exportProject = project(pid) ?: return
+        if (exportProject.premiumUsed && _ui.value.proPlan == null) { notify("This project uses Onion Pro tools. Preview is free; activate Pro to export."); return }
+        if (engine.state.value.recording) { notify("Stop recording before exporting"); return }
+        val p = project(pid) ?: return
+        if (_ui.value.exporting) return
+        if (p.tracks.none { it.audioFile != null }) { notify("Nothing to export yet — record or import a track first"); return }
+        _ui.update { it.copy(exporting = true) }
+        viewModelScope.launch {
+            val ext = if (format == "wav") "wav" else "m4a"
+            val name = p.name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().ifEmpty { "onion-mix" }.take(60)
+            val dir = store.exportDir()
+            val wav = File(dir, if (ext == "wav") "$name.wav" else "$name.render.wav")
+            engine.load(p)                                   // stops the transport and syncs every track into the engine
+            val sec = engine.exportMix(wav)
+            var result: File? = null
+            if (sec != null) {
+                if (ext == "wav") result = wav
+                else {
+                    val m4a = File(dir, "$name.m4a")
+                    val ok = withContext(Dispatchers.Default) { AacEncoder.wavToM4a(wav, m4a) }
+                    wav.delete()
+                    if (ok) result = m4a
+                }
+            } else wav.delete()
+            val exported = result
+            if (exported == null) {
+                _ui.update { it.copy(exporting = false) }
+                notify("Export failed — check there is free storage and try again")
+                return@launch
+            }
+            edit(pid) { it.copy(finished = true, mixFormat = ext, mixFile = exported.absolutePath) }
+            if (destination != null) {
+                val copied = withContext(Dispatchers.IO) {
+                    runCatching { getApplication<Application>().contentResolver.openOutputStream(destination, "w")?.use { out -> exported.inputStream().use { input -> input.copyTo(out) } } ?: error("No output stream") }.isSuccess
+                }
+                _ui.update { it.copy(exporting = false) }
+                notify(if (copied) "Saved ${exported.name} to your device" else "Couldn't save to that location. Try another folder.")
+            } else {
+                _ui.update { it.copy(exporting = false) }
+                notify("Exported ${exported.name}")
+                shareFile(exported, if (ext == "wav") "audio/wav" else "audio/mp4")
+            }
+        }
+    }
+
+    // ---------- vocal polish & choir ----------
+    /** Replaces a vocal take with its polished version (noise clean-up, tone, parallel compression, warmth, width, soft ceiling). Always starts from the untouched take, so polishing twice never stacks. */
+    fun polishTrack(pid: String, tid: String, clean: Float, power: Float, width: Float) {
+        val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
+        if (t.kind == TrackKind.Beat) { notify("Polish is for vocal takes, not the beat"); return }
+        val current = t.audioFile?.let(::File)?.takeIf { it.isFile } ?: run { notify("This track has no audio yet"); return }
+        if (_ui.value.vocalBusy != null) return
+        val base = t.sourceFile?.let(::File)?.takeIf { it.isFile } ?: current
+        _ui.update { it.copy(vocalBusy = "Polishing…") }
+        viewModelScope.launch {
+            val dst = File(store.audioDir(pid), "polished-${uid()}.wav")
+            val ok = withContext(Dispatchers.Default) { NativeBridge.nVocal(base.absolutePath, dst.absolutePath, 0, "", "", clean, power, width, 0, 0, false) }
+            if (!ok) { dst.delete(); notify("Polish failed on this take"); _ui.update { it.copy(vocalBusy = null) }; return@launch }
+            val dur = DfoxArchive.wavDurationSec(dst) ?: t.durationSec
+            if (current != base) current.delete()
+            editTrack(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = base.absolutePath, durationSec = dur) }
+            _ui.update { it.copy(vocalBusy = null) }
+            notify("Vocal polished")
+        }
+    }
+
+    /** Pro operations are previewable for free, matching the web app; their use is recorded and export checks server-verified Pro. */
+    private fun markPremium(pid: String) = edit(pid) { it.copy(premiumUsed = true) }
+
+    private fun replaceVocalFile(pid: String, tid: String, label: String, processor: suspend (File, File) -> Boolean, premium: Boolean = true) {
+        val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
+        if (t.kind == TrackKind.Beat) { notify("Choose a vocal track first"); return }
+        val current = t.audioFile?.let(::File)?.takeIf { it.isFile } ?: run { notify("This track has no recorded audio"); return }
+        if (_ui.value.vocalBusy != null || engine.state.value.recording || engine.state.value.playing) { notify("Stop recording or playback before processing"); return }
+        val original = t.sourceFile?.let(::File)?.takeIf { it.isFile } ?: current
+        // Auto Clean always starts from the untouched take to avoid accumulating its chain. Other operations continue from the current render.
+        val input = if (label == "Auto Clean") original else current
+        _ui.update { it.copy(vocalBusy = "$label…") }
+        viewModelScope.launch {
+            val dst = File(store.audioDir(pid), "${label.lowercase().replace(' ', '-')}-${uid()}.wav")
+            val ok = runCatching { withContext(Dispatchers.Default) { processor(input, dst) } }.getOrDefault(false)
+            if (!ok) { dst.delete(); _ui.update { it.copy(vocalBusy = null) }; notify("$label could not process this take; the original was kept"); return@launch }
+            val duration = DfoxArchive.wavDurationSec(dst) ?: t.durationSec
+            if (current != original) current.delete()
+            editTrack(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = original.absolutePath, durationSec = duration) }
+            if (premium) markPremium(pid)
+            _ui.update { it.copy(vocalBusy = null) }
+            notify("$label complete · original is recoverable")
+        }
+    }
+
+    /** Native Auto Clean chain: adaptive cleanup, tone/level polish, then key-aware tuning. */
+    fun autoClean(pid: String, tid: String) {
+        val selected = project(pid)?.tracks?.firstOrNull { it.id == tid }
+        if (selected?.audioFile == null || selected.kind == TrackKind.Beat) { notify("Select a recorded vocal first"); return }
+        replaceVocalFile(pid, tid, "Auto Clean", { src, dst ->
+            val stage = File(dst.parentFile, "${dst.nameWithoutExtension}-stage.wav")
+            val cleaned = NativeBridge.nVocal(src.absolutePath, stage.absolutePath, 0, "", "", .92f, .82f, .12f, 0, 0, false)
+            val pr = project(pid)
+            val tuned = cleaned && NativeBridge.nVocal(stage.absolutePath, dst.absolutePath, 1, pr?.musicalKey ?: "C", pr?.scale ?: "Major", .88f, 18f, 0f, 0, 0, false)
+            stage.delete(); tuned
+        })
+        val chain = mapOf("compressor" to EffectState(true, 85, "Heavy", 100), "highpass" to EffectState(true, 45, "Vocal rumble cut", 100),
+            "gate" to EffectState(true, 70, "Room noise", 100), "bass" to EffectState(true, 88, "Deep bass", 100),
+            "deesser" to EffectState(true, 85, "Strong S control", 100), "saturation" to EffectState(true, 35, "Warm tape", 24),
+            "limiter" to EffectState(true, 72, "Transparent peak", 100), "eq" to EffectState(true, 90, "Vocal clarity", 100),
+            "transient" to EffectState(true, 82, "Punchy attack", 100))
+        editTrack(pid, tid) { it.copy(effects = it.effects + chain) }
+    }
+
+    /** Native adaptive gate/cleanup counterpart for the web Denoise Voice Pro tool. */
+    fun denoiseVoice(pid: String, tid: String) = replaceVocalFile(pid, tid, "Denoise Voice", { src, dst ->
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 5, "", "", .82f, 0f, 0f, 0, 0, false)
+    })
+
+    /** Corrects a full vocal take to the project's key and scale, as in the web Auto Key Corrector. */
+    fun autoKeyCorrect(pid: String, tid: String) = replaceVocalFile(pid, tid, "Auto Key Corrector", { src, dst ->
+        val pr = project(pid) ?: return@replaceVocalFile false
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 1, pr.musicalKey.replace('♯', '#'), pr.scale, 1f, 18f, 0f, 0, 0, false)
+    })
+
+    /** Free phone workflow: stronger native leveling/peak control. */
+    fun autoLevel(pid: String, tid: String) = replaceVocalFile(pid, tid, "Auto Level", { src, dst ->
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 0, "", "", .12f, .72f, 0f, 0, 0, false)
+    }, premium = false)
+
+    fun revertPolish(pid: String, tid: String) {
+        val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
+        val orig = t.sourceFile?.let(::File)?.takeIf { it.isFile } ?: return
+        val polished = t.audioFile?.let(::File)
+        editTrack(pid, tid) { it.copy(audioFile = orig.absolutePath, sourceFile = null, durationSec = DfoxArchive.wavDurationSec(orig) ?: it.durationSec) }
+        if (polished != null && polished != orig) polished.delete()
+        notify("Original take restored")
+    }
+
+    /** Builds [count] harmony voices from a vocal take; each becomes its own choir track, time-locked to the original. */
+    fun makeChoir(pid: String, tid: String, count: Int, inKey: Boolean) {
+        val p = project(pid) ?: return
+        val t = p.tracks.firstOrNull { it.id == tid } ?: return
+        if (t.kind == TrackKind.Beat) { notify("Select a vocal take first"); return }
+        val src = t.audioFile?.let(::File)?.takeIf { it.isFile } ?: run { notify("Select a vocal take first"); return }
+        if (_ui.value.vocalBusy != null) return
+        val voices = HARMONY_VOICES.take(count.coerceIn(1, HARMONY_VOICES.size))
+        val key = p.musicalKey.replace('♯', '#')
+        viewModelScope.launch {
+            val added = ArrayList<Track>()
+            for ((i, v) in voices.withIndex()) {
+                _ui.update { it.copy(vocalBusy = "Building voice ${i + 1} of ${voices.size}…") }
+                val dst = File(store.audioDir(pid), "choir-${v.id}-${uid()}.wav")
+                val ok = withContext(Dispatchers.Default) { NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 2, key, p.scale, v.semitones.toFloat(), 0f, 0f, v.degrees, v.octaves, !inKey) }
+                if (!ok) { dst.delete(); continue }
+                added += Track(
+                    name = "${t.name} · ${v.name}", kind = TrackKind.Choir, colorIndex = (i + 1) % 6, durationSec = DfoxArchive.wavDurationSec(dst) ?: t.durationSec, audioFile = dst.absolutePath,
+                    volume = v.volume, pan = v.pan, offsetMs = t.offsetMs,
+                    effects = mapOf("compressor" to EffectState(true, 32, "Vocal"), "highpass" to EffectState(true, 24, "Vocal rumble cut"), "reverb" to EffectState(true, 30, "Medium room", 25)),
+                )
+            }
+            _ui.update { it.copy(vocalBusy = null) }
+            if (added.isEmpty()) { notify("Harmony generation failed on this take. Try a shorter take or fewer voices."); return@launch }
+            edit(pid, touch = true) { pr -> val at = pr.tracks.indexOfFirst { it.id == tid }; val l = pr.tracks.toMutableList(); l.addAll(if (at < 0) 0 else at + 1, added); pr.copy(tracks = l) }
+            selectTrack(added.first().id)
+            notify("${harmonyStackName(added.size)} ready: ${added.size} harmony track${if (added.size > 1) "s" else ""} added")
+        }
+    }
+
+    // ---------- account & Pro ----------
+    /** Pro is on only while the server's expiry is in the future; a clock rolled back can't extend it (we remember the latest time seen). */
+    private fun applyPro(expiresAt: Long, plan: String?) {
+        val seen = maxOf(prefs.getLong("time_seen", 0L), System.currentTimeMillis())
+        prefs.edit().putLong("time_seen", seen).apply()
+        val active = expiresAt > seen
+        _ui.update { it.copy(proPlan = if (active) PlanId.entries.firstOrNull { p -> p.name.equals(plan, true) } else null, proExpiresAt = if (active) expiresAt else 0L) }
+    }
+
+    /** Re-checks Pro with the server (sign-in, app resume, after checkout). Keeps the cached grant when offline. */
+    fun refreshPro() {
+        if (!auth.signedIn) return
+        viewModelScope.launch {
+            val st = billing.status() ?: return@launch
+            val was = _ui.value.proPlan
+            prefs.edit().putLong("pro_exp", if (st.active) st.expiresAt else 0L).putString("pro_plan", st.plan?.name).putLong("time_seen", maxOf(st.serverTime, prefs.getLong("time_seen", 0L))).apply()
+            applyPro(if (st.active) st.expiresAt else 0L, st.plan?.name)
+            _ui.update { it.copy(usdNgnRate = st.usdNgnRate) }
+            if (was == null && st.active) notify("Onion Pro is active")
+        }
+    }
+
+    fun signIn(activity: Activity) {
+        if (_ui.value.accountBusy) return
+        _ui.update { it.copy(accountBusy = true) }
+        viewModelScope.launch {
+            when (val r = auth.signIn(activity)) {
+                is AuthRepo.SignIn.Ok -> { _ui.update { it.copy(userEmail = r.email) }; notify("Signed in as ${r.email}"); refreshPro() }
+                AuthRepo.SignIn.Cancelled -> {}
+                is AuthRepo.SignIn.Failed -> notify(r.reason)
+            }
+            _ui.update { it.copy(accountBusy = false) }
+        }
+    }
+
+    fun signOut(activity: Activity?) {
+        viewModelScope.launch {
+            auth.signOut(activity)
+            prefs.edit().remove("pro_exp").remove("pro_plan").apply()
+            _ui.update { it.copy(userEmail = null, proPlan = null, proExpiresAt = 0L) }
+            notify("Signed out")
+        }
+    }
+
+    /** Opens the hosted checkout in the browser; Pro turns on when the server confirms the payment (see [refreshPro] on resume). */
+    fun buy(plan: PlanId, activity: Activity, currency: String = "NGN") {
+        if (!auth.signedIn) { signIn(activity); return }
+        if (_ui.value.accountBusy) return
+        _ui.update { it.copy(accountBusy = true) }
+        viewModelScope.launch {
+            billing.checkout(plan, currency)
+                .onSuccess { url -> runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { notify("No browser available to open checkout") } }
+                .onFailure { notify(it.message ?: "Couldn't start checkout") }
+            _ui.update { it.copy(accountBusy = false) }
+        }
+    }
+
+    fun deleteAccount(activity: Activity?) {
+        if (_ui.value.accountBusy) return
+        _ui.update { it.copy(accountBusy = true) }
+        viewModelScope.launch {
+            val ok = auth.deleteAccount(billing.base)
+            if (ok) { auth.signOut(activity); prefs.edit().remove("pro_exp").remove("pro_plan").apply(); _ui.update { it.copy(userEmail = null, proPlan = null, proExpiresAt = 0L) }; notify("Account deleted") }
+            else notify("Couldn't delete the account — check your connection and try again")
+            _ui.update { it.copy(accountBusy = false) }
+        }
+    }
+
+    fun exportDfox(pid: String) {
+        val p = project(pid) ?: return
+        if (p.tracks.none { it.audioFile != null }) { notify("Nothing to archive yet — add a track first"); return }
+        viewModelScope.launch {
+            val f = withContext(Dispatchers.IO) { runCatching { DfoxArchive.export(p, store.exportDir()) }.getOrNull() }
+            if (f == null) notify("Archive export failed — check free storage") else { notify("Archived ${f.name}"); shareFile(f, "application/octet-stream") }
+        }
+    }
+
+    /** Restores a .dfox archive as a new project and returns its id through [onDone] (null on failure). */
+    fun importDfox(uri: Uri, onDone: (String?) -> Unit) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            notify("Opening archive…")
+            val pid = uid()
+            val p = withContext(Dispatchers.IO) { runCatching { DfoxArchive.import(ctx, uri, store.audioDir(pid), pid) }.getOrNull() }
+            if (p == null) { withContext(Dispatchers.IO) { File(ctx.filesDir, "audio/$pid").deleteRecursively() }; notify("That isn't a valid Onion archive"); onDone(null) }
+            else { commit(p); notify("Restored “${p.name}”"); onDone(p.id) }
+        }
+    }
+
+    private fun shareFile(f: File, mime: String) {
+        val app = getApplication<Application>()
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", f)
+        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        app.startActivity(Intent.createChooser(send, "Share mix").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    override fun onCleared() {
+        // viewModelScope is cancelled by now, so flush any debounced save synchronously.
+        saveJobs.values.forEach { it.cancel() }
+        _ui.value.projects.forEach { p -> kotlinx.coroutines.runBlocking { store.save(p) } }
+        audioManager.unregisterAudioDeviceCallback(deviceCb)
+        engine.release()
+    }
+}
