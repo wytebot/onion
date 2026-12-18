@@ -267,24 +267,34 @@ private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -
                     WaveformStrip(t.id, color.copy(alpha = if (t.muted) 0.3f else 1f),
                         Modifier.fillMaxSize()
                             .border(if (clipDragging) 2.dp else 0.dp, if (clipDragging) C.Accent else Color.Transparent, RoundedCornerShape(6.dp))
-                            .then(if (!cropMode) Modifier.pointerInput(t.id, t.durationSec, t.offsetMs, zoom) {
-                                detectTapGestures(onTap = { pos ->
-                                    onSelect()
-                                    if (size.width > 0) onSeek((t.offsetMs / 1000f + (pos.x / size.width) * t.durationSec).coerceAtLeast(0f))
-                                })
-                            }.pointerInput(t.id, t.offsetMs) {
-                                var dragMs = 0f
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = { dragMs = 0f; clipDragging = true; onSelect() },
-                                    onDragEnd = { clipDragging = false },
-                                    onDragCancel = { clipDragging = false }
-                                ) { change, drag ->
-                                    change.consume()
-                                    dragMs += drag.x * 10f
-                                    val wholeMs = dragMs.toInt()
-                                    if (kotlin.math.abs(wholeMs) >= 10) { onOffset(wholeMs); dragMs -= wholeMs.toFloat() }
-                                }
-                            } else Modifier)
+                            .then(
+                                if (!cropMode) {
+                                    Modifier
+                                        .pointerInput(t.id, t.durationSec, t.offsetMs, zoom) {
+                                            detectTapGestures(onTap = { pos ->
+                                                onSelect()
+                                                if (size.width > 0) onSeek((t.offsetMs / 1000f + (pos.x / size.width) * t.durationSec).coerceAtLeast(0f))
+                                            })
+                                        }
+                                        .pointerInput(t.id, t.offsetMs) {
+                                            var dragMs = 0f
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { dragMs = 0f; clipDragging = true; onSelect() },
+                                                onDragEnd = { clipDragging = false },
+                                                onDragCancel = { clipDragging = false },
+                                                onDrag = { change, drag ->
+                                                    change.consume()
+                                                    dragMs += drag.x * 10f
+                                                    val wholeMs = dragMs.toInt()
+                                                    if (kotlin.math.abs(wholeMs) >= 10) {
+                                                        onOffset(wholeMs)
+                                                        dragMs -= wholeMs.toFloat()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                } else Modifier
+                            )
                     if (cropMode && t.durationSec > 0f) {
                         val maxMs = (t.durationSec * 1000f).toInt().coerceAtLeast(1)
                         var activeBoundary by remember(t.id) { mutableIntStateOf(0) }
@@ -296,13 +306,14 @@ private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -
                                     activeBoundary = if (kotlin.math.abs(pos.x - startX) <= kotlin.math.abs(pos.x - endX)) 1 else 2
                                 },
                                 onDragEnd = { activeBoundary = 0 },
-                                onDragCancel = { activeBoundary = 0 }
-                            ) { change, drag ->
-                                change.consume()
-                                val ms = ((change.position.x / size.width.coerceAtLeast(1)) * maxMs).toInt().coerceIn(0, maxMs)
-                                if (activeBoundary == 1) onTrimStart(ms.coerceAtMost(maxMs - t.trimEndMs))
-                                else if (activeBoundary == 2) onTrimEnd((maxMs - ms).coerceAtMost(maxMs - t.trimStartMs))
-                            }
+                                onDragCancel = { activeBoundary = 0 },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val ms = ((change.position.x / size.width.coerceAtLeast(1)) * maxMs).toInt().coerceIn(0, maxMs)
+                                    if (activeBoundary == 1) onTrimStart(ms.coerceAtMost(maxMs - t.trimEndMs))
+                                    else if (activeBoundary == 2) onTrimEnd((maxMs - ms).coerceAtMost(maxMs - t.trimStartMs))
+                                }
+                            )
                         }) {
                             val sx = t.trimStartMs.toFloat() / maxMs * size.width
                             val ex = (maxMs - t.trimEndMs).toFloat() / maxMs * size.width
