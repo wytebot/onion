@@ -295,6 +295,7 @@ private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -
                                         }
                                 } else Modifier
                             )
+                    ) // Close WaveformStrip before drawing the crop overlay.
                     if (cropMode && t.durationSec > 0f) {
                         val maxMs = (t.durationSec * 1000f).toInt().coerceAtLeast(1)
                         var activeBoundary by remember(t.id) { mutableIntStateOf(0) }
