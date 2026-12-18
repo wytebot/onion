@@ -74,6 +74,8 @@ data class UiState(
     val previewPlaying: Boolean = false,
     /** Export queue as the app sees it; [exporting] is true while any job is queued or rendering. */
     val exportJobs: List<ExportJob> = emptyList(),
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
 )
 
 class OnionViewModel(app: Application) : AndroidViewModel(app) {
@@ -82,6 +84,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     val engine: SwitchingAudioEngine = AudioHost.engine
     private var openId: String? = null
     private val saveJobs = HashMap<String, Job>()
+    private val undoStacks = HashMap<String, ArrayDeque<Project>>()
+    private val redoStacks = HashMap<String, ArrayDeque<Project>>()
     val engineState: StateFlow<EngineState> = engine.state
 
     private val _ui = MutableStateFlow(UiState())
@@ -181,13 +185,21 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- projects ----------
     /** [touch] = true moves the project to the top of the library (new/changed content); false keeps its place (slider drags, settings). */
-    private fun commit(p: Project, touch: Boolean = true) {
+    private fun commit(p: Project, touch: Boolean = true, recordHistory: Boolean = true) {
+        val previous = project(p.id)
+        if (recordHistory && previous != null && previous != p) {
+            val stack = undoStacks.getOrPut(p.id) { ArrayDeque() }
+            stack.addLast(previous)
+            while (stack.size > 60) stack.removeFirst()
+            redoStacks.getOrPut(p.id) { ArrayDeque() }.clear()
+        }
         val stamped = if (touch) p.copy(updated = System.currentTimeMillis()) else p
         val updated = stamped.reconciledPremium()   // drops Pro rows whose track/effect/take dependency is gone
         _ui.update { s ->
             if (touch || s.projects.none { it.id == p.id }) s.copy(projects = listOf(updated) + s.projects.filterNot { it.id == p.id })
             else s.copy(projects = s.projects.map { if (it.id == p.id) updated else it })
         }
+        refreshHistoryState(p.id)
         if (updated.id == openId) engine.update(updated)
         // Debounced: a slider drag fires dozens of edits a second; write the latest one shortly after it settles.
         saveJobs[updated.id]?.cancel()
@@ -195,6 +207,29 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
     /** Edits a project in place (see [commit] for [touch]). */
     private fun edit(id: String, touch: Boolean = false, f: (Project) -> Project) { project(id)?.let { commit(f(it), touch) } }
+
+
+    private fun refreshHistoryState(pid: String) {
+        _ui.update { it.copy(canUndo = undoStacks[pid]?.isNotEmpty() == true, canRedo = redoStacks[pid]?.isNotEmpty() == true) }
+    }
+    fun undo(pid: String) {
+        val stack = undoStacks[pid] ?: return
+        if (stack.isEmpty()) return
+        val current = project(pid) ?: return
+        redoStacks.getOrPut(pid) { ArrayDeque() }.addLast(current)
+        commit(stack.removeLast(), touch = false, recordHistory = false)
+        refreshHistoryState(pid)
+        notify("Undo")
+    }
+    fun redo(pid: String) {
+        val stack = redoStacks[pid] ?: return
+        if (stack.isEmpty()) return
+        val current = project(pid) ?: return
+        undoStacks.getOrPut(pid) { ArrayDeque() }.addLast(current)
+        commit(stack.removeLast(), touch = false, recordHistory = false)
+        refreshHistoryState(pid)
+        notify("Redo")
+    }
 
     fun newProject(): String {
         val n = _ui.value.projects.size + 1
@@ -213,7 +248,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun setBpm(id: String, bpm: Int) = edit(id) { it.copy(bpm = bpm.coerceIn(40, 240)) }
     fun setKey(id: String, key: String, scale: String) = edit(id) { it.copy(musicalKey = key, scale = scale) }
     fun setLyrics(id: String, text: String) = edit(id) { it.copy(lyrics = text) }
-    fun openProject(id: String) { openId = id; project(id)?.let { engine.load(it) }; _ui.update { it.copy(selectedTrackId = it.selectedTrackId.takeIf { sel -> project(id)?.tracks?.any { t -> t.id == sel } == true }) } }
+    fun openProject(id: String) { openId = id; refreshHistoryState(id); project(id)?.let { engine.load(it) }; _ui.update { it.copy(selectedTrackId = it.selectedTrackId.takeIf { sel -> project(id)?.tracks?.any { t -> t.id == sel } == true }) } }
 
     // ---------- tracks ----------
     private fun editTrack(pid: String, tid: String, f: (Track) -> Track) =
@@ -249,11 +284,44 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun removeTrack(pid: String, tid: String) = edit(pid, touch = true) { p -> p.copy(tracks = p.tracks.filterNot { it.id == tid }) }
     fun renameTrack(pid: String, tid: String, name: String) = editTrack(pid, tid) { it.copy(name = name.trim().ifEmpty { it.name }) }
     fun setVolume(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(volume = v.coerceIn(0f, 1.5f)) }
+    /** Live mixer slider updates share the snapshot created at the start of the gesture. */
+    fun setVolumeLive(pid: String, tid: String, v: Float) {
+        val p = project(pid) ?: return
+        val updated = p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(volume = v.coerceIn(0f, 1.5f)) else it })
+        commit(updated, touch = false, recordHistory = false)
+    }
     fun setPan(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(pan = v.coerceIn(-1f, 1f)) }
     fun toggleMute(pid: String, tid: String) = editTrack(pid, tid) { it.copy(muted = !it.muted) }
     fun toggleSolo(pid: String, tid: String) = editTrack(pid, tid) { it.copy(solo = !it.solo) }
     fun setOffset(pid: String, tid: String, ms: Int) = editTrack(pid, tid) { it.copy(offsetMs = ms.coerceIn(-2000, 2000)) }
     fun nudgeOffset(pid: String, tid: String, deltaMs: Int) = editTrack(pid, tid) { it.copy(offsetMs = (it.offsetMs + deltaMs).coerceIn(-2000, 2000)) }
+    /** Start one undoable gesture/edit session (used by continuous fade controls). */
+    fun beginClipEditHistory(pid: String) {
+        val current = project(pid) ?: return
+        val stack = undoStacks.getOrPut(pid) { ArrayDeque() }
+        if (stack.lastOrNull() != current) {
+            stack.addLast(current)
+            while (stack.size > 60) stack.removeFirst()
+        }
+        redoStacks.getOrPut(pid) { ArrayDeque() }.clear()
+        refreshHistoryState(pid)
+    }
+    /** Live fade preview updates without adding one undo snapshot per slider tick. */
+    fun setClipFadesLive(pid: String, tid: String, fadeInMs: Int, fadeOutMs: Int) {
+        val p = project(pid) ?: return
+        val updated = p.copy(tracks = p.tracks.map { t ->
+            if (t.id != tid) t else {
+                val maxMs = (t.durationSec * 1000).toInt().coerceAtLeast(0)
+                val start = t.trimStartMs.coerceIn(0, maxMs)
+                val end = t.trimEndMs.coerceIn(0, (maxMs - start).coerceAtLeast(0))
+                val available = (maxMs - start - end).coerceAtLeast(0)
+                val fi = fadeInMs.coerceIn(0, minOf(2000, available))
+                val fo = fadeOutMs.coerceIn(0, minOf(2000, (available - fi).coerceAtLeast(0)))
+                t.copy(fadeInMs = fi, fadeOutMs = fo)
+            }
+        })
+        commit(updated, touch = false, recordHistory = false)
+    }
     fun setClipEdits(pid: String, tid: String, startMs: Int? = null, endMs: Int? = null, fadeInMs: Int? = null, fadeOutMs: Int? = null) = editTrack(pid, tid) { t ->
         val maxMs = (t.durationSec * 1000).toInt().coerceAtLeast(0)
         val start = (startMs ?: t.trimStartMs).coerceIn(0, maxMs)
