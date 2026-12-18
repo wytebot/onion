@@ -2,6 +2,7 @@
 #include <string>
 #include "engine.h"
 #include "vocal.h"
+#include "mp3.h"
 
 using onion::Engine;
 
@@ -50,11 +51,18 @@ FN(void, nSetMetronome)(JNIEnv*, jobject, jlong h, jboolean on, jint bpm) { E(h)
 FN(void, nSetMonitor)(JNIEnv*, jobject, jlong h, jboolean on) { E(h)->setMonitor(on); }
 FN(void, nSetLatencyMs)(JNIEnv*, jobject, jlong h, jfloat ms) { E(h)->setLatencyMs(ms); }
 FN(jfloat, nCalibrate)(JNIEnv*, jobject, jlong h) { return (jfloat)E(h)->calibrate(); }
+FN(jboolean, nMp3Available)(JNIEnv*, jobject) { return onion::mp3Available() ? JNI_TRUE : JNI_FALSE; }
+// Blocking: encodes a 16-bit WAV render to MP3 at kbps (128/192/256/320). Returns false if the build has no encoder.
+FN(jboolean, nEncodeMp3)(JNIEnv* env, jobject, jstring src, jstring dst, jint kbps) {
+    return onion::encodeMp3(str(env, src), str(env, dst), (int)kbps) ? JNI_TRUE : JNI_FALSE;
+}
 FN(jfloat, nExportMix)(JNIEnv* env, jobject, jlong h, jstring path) { return (jfloat)E(h)->exportMix(str(env, path)); }
+FN(jfloat, nExportStem)(JNIEnv* env, jobject, jlong h, jstring trackId, jstring path) { return (jfloat)E(h)->exportStem(str(env, trackId), str(env, path)); }
 FN(void, nSetFx)(JNIEnv* env, jobject, jlong h, jstring id, jstring key, jboolean on, jfloat amount, jfloat mix, jstring preset) { E(h)->setFx(str(env, id), str(env, key), on, amount, mix, str(env, preset)); }
 
 // Offline vocal tools. op: 0 polish(a=clean b=power c=width) 1 autotune(key,scale,a=strength b=retuneMs) 2 harmonize(key,scale,i1=degrees i2=octaves,fixed,a=semitones)
-// 3 pitch shift(a=semitones) 4 speed+pitch(a=rate) 5 adaptive noise reduction(a=strength). Reads src, writes dst (PCM16 WAV, atomically). Blocking: call off the main thread.
+// 3 pitch shift(a=semitones) 4 speed+pitch(a=rate) 5 adaptive noise reduction(a=strength) 6 spectral denoise(a=strength) 7 de-clip 8 plosive+breath repair(a=amount) 9 phone-mic correction(a=amount) 10 level rider(a=amount)
+// 11 Auto Clean chain in one float pass(a=denoise strength b=phone-mic amount c=loudness). Reads src, writes dst (PCM16 WAV, atomically). Blocking: call off the main thread.
 FN(jboolean, nVocal)(JNIEnv* env, jobject, jstring src, jstring dst, jint op, jstring key, jstring scale, jfloat a, jfloat b, jfloat c, jint i1, jint i2, jboolean fixed) {
     using namespace onion;
     Audio in;
@@ -69,6 +77,12 @@ FN(jboolean, nVocal)(JNIEnv* env, jobject, jstring src, jstring dst, jint op, js
             case 3: out = pitchShiftChan(in.ch, in.rate, a, true); break;
             case 4: out = resampleRate(in.ch, (double)a); break;
             case 5: out = denoiseVocal(in.ch, in.rate, a); break;
+            case 6: out = spectralDenoise(in.ch, in.rate, a); break;
+            case 7: out = declipVocal(in.ch, in.rate); break;
+            case 8: out = repairVocal(in.ch, in.rate, a); break;
+            case 9: out = phoneVocal(in.ch, in.rate, a); break;
+            case 10: out = steadyLevel(in.ch, in.rate, a); break;
+            case 11: out = autoCleanChain(in.ch, in.rate, a, b, c); break;
             default: return JNI_FALSE;
         }
     } catch (...) { return JNI_FALSE; }

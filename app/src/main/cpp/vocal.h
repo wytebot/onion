@@ -12,6 +12,13 @@ bool saveAudio(const std::string& path, const Audio& a);                // PCM16
 
 Chan polishVocal(const Chan& in, int sr, float clean, float power, float width);
 Chan denoiseVocal(const Chan& in, int sr, float strength);
+// denoise.cpp: spectral denoise (STFT Wiener, noise profile from the quietest frames) and the automatic repair stages.
+Chan spectralDenoise(const Chan& in, int sr, float strength);
+Chan declipVocal(const Chan& in, int sr);
+Chan repairVocal(const Chan& in, int sr, float amount);                 // plosive + breath control
+Chan steadyLevel(const Chan& in, int sr, float amount);                 // slow level rider
+Chan phoneVocal(const Chan& in, int sr, float amount);                  // phone-microphone correction EQ
+Chan autoCleanChain(const Chan& in, int sr, float denoise, float phone, float loud);   // everything above in one float pass
 Chan autoTune(const Chan& in, int sr, const std::string& key, const std::string& scale, float strength, float retuneMs);
 /** One harmony voice. fixed=true moves every note by `fixedSemitones`; otherwise by `degrees` scale steps + `octaves` inside the key. Time-locked to the input. */
 Chan harmonize(const Chan& in, int sr, const std::string& key, const std::string& scale, int degrees, int octaves, bool fixed, float fixedSemitones);

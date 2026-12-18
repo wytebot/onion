@@ -298,27 +298,46 @@ double Engine::stopRecord() {
     return (double)framesWritten_.load() / rate_;
 }
 
-double Engine::exportMix(const std::string& wavPath) {
-    if (!mixer_) return -1.0;
-    Mixer off(rate_);                                    // separate mixer: the live transport is untouched
-    mixer_->resetFx();
-    for (auto& t : mixer_->snapshot()) off.setTrack(t);
-    const int64_t total = off.totalFrames();
+namespace {
+// Offline render of the live tracks to a stereo PCM16 WAV. `only` empty = the whole mix; otherwise just that track.
+// A stem is padded to the full mix length (the same total the mix uses), so stems line up with the mix in a DAW.
+// Uses a separate mixer, so the live transport is untouched.
+double renderOffline(Mixer& live, int rate, const std::string& only, const std::string& wavPath) {
+    live.resetFx();
+    const auto snap = live.snapshot();
+    Mixer full(rate);                                    // every track, so the total matches the mix exactly
+    for (auto& t : snap) full.setTrack(t);
+    const int64_t total = full.totalFrames();
     if (total <= 0) return -1.0;
+    Mixer off(rate);
+    size_t picked = 0;
+    for (auto& t : snap) if (only.empty() || t->id == only) { off.setTrack(t); ++picked; }
+    if (picked == 0) return -1.0;
     WavWriter w;
-    if (!w.open(wavPath, rate_, 2)) return -1.0;
+    if (!w.open(wavPath, rate, 2)) return -1.0;
     off.setRunning(true);
     std::vector<float> buf(2 * 4096);
     int64_t done = 0;
     while (done < total) {
         const int32_t n = (int32_t)std::min<int64_t>(4096, total - done);
         off.render(buf.data(), n, nullptr);
-        if (!w.writeFloat(buf.data(), 2 * (size_t)n)) { w.close(); remove(wavPath.c_str()); return -1.0; }
+        if (!w.writeFloat(buf.data(), 2 * (size_t)n)) { w.close(); remove(wavPath.c_str()); live.resetFx(); return -1.0; }
         done += n;
     }
     w.close();
-    mixer_->resetFx();
-    return (double)total / rate_;
+    live.resetFx();
+    return (double)total / rate;
+}
+}  // namespace
+
+double Engine::exportMix(const std::string& wavPath) {
+    if (!mixer_) return -1.0;
+    return renderOffline(*mixer_, rate_, "", wavPath);
+}
+
+double Engine::exportStem(const std::string& trackId, const std::string& wavPath) {
+    if (!mixer_ || trackId.empty()) return -1.0;
+    return renderOffline(*mixer_, rate_, trackId, wavPath);
 }
 
 double Engine::calibrate() {

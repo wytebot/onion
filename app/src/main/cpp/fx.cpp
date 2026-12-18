@@ -160,6 +160,8 @@ struct FxChain::Impl {
     float vinNoiseLp = 0, popAmp = 0, popTail = 0; int popLeft = 0; float popSgn = 1;
     float envFast = 0, envSlow = 0, awEnv = 0;
     int ctr = 1; bool cfgDirty = true;
+    // Running sample count across blocks. Coefficient updates are keyed to it, so the result does not depend on block size.
+    int64_t sampleClock = 0;
     float flFb[2] = {0, 0}, tapeWow = 0;
     float bcHold[2] = {0, 0}; int bcCount = 0;
     inline float noise() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 8388608.f - 1.f; }
@@ -235,7 +237,8 @@ struct FxChain::Impl {
         if (p == "Gentle") sp = {-18, 2.5f, 18, .018f, .16f, 1.5f};
         else if (p == "Rap punch") sp = {-22, 4.5f, 6, .018f, .08f, 3};
         else if (p == "Vocal leveler") sp = {-26, 3.2f, 14, .02f, .22f, 3};
-        else if (p == "Heavy" || p == "Massive") sp = {-24, 6, 4, .008f, .075f, 3.5f};
+        else if (p == "Heavy") sp = {-24, 6, 4, .008f, .075f, 3.5f};
+        else if (p == "Massive") sp = {-30, 9, 2, .005f, .06f, 4.5f};
         comp1.cfg((float)fs, sp.thr - (a - 50) * .08f, std::min(12.f, sp.ratio * (.75f + a / 200.f)), std::max(2.f, sp.knee - a * .06f), sp.att, sp.rel, sp.mk);
         if (p == "Vocal leveler") comp2.cfg((float)fs, -16 - (a - 50) * .05f, 5, 6, .004f, .07f, 0); else comp2.cfg((float)fs, 0, 1, 0, .01f, .1f, 0);
     }
@@ -270,14 +273,23 @@ struct FxChain::Impl {
         vdLp.set(T::LP, (float)fs, clampf(5000 - a * 3600, 1400, 5000), .6f); vdPk.set(T::Peak, (float)fs, 2800, .8f, -3 - a * 7); vdHs.set(T::HighShelf, (float)fs, 4500, .7f, -4 - a * 9);
     }
     void cfgEcho(const Spec& s) {
+        (void)s;
         fbLp.s.assign(1, Biquad()); fbHp.s.assign(1, Biquad());
         fbLp.s[0].set(T::LP, (float)fs, 3500, .707f); fbHp.s[0].set(T::HP, (float)fs, 180, .707f);
     }
 
     void cfgDepth(const Spec& s) {
         const float a = clampf(s.amount / 100.f, 0, 1);
-        vdComp.cfg((float)fs, -18 - 10 * a, 2.2f + 2.8f * a, 8, .012f, .11f, 1.2f * a);
-        vdBody.set(T::Peak, (float)fs, 260, .8f, -1.5f * a); vdPres.set(T::Peak, (float)fs, 2600, .85f, 1.8f * a); vdAir.set(T::HighShelf, (float)fs, 9000, .7f, .7f * a);
+        // Presets shape the tone: Smooth lead tames presence and air and compresses a little more;
+        // Forward and warm adds body and presence.
+        const std::string& p = s.preset;
+        const bool warm = p == "Forward and warm", smooth = p == "Smooth lead";
+        const float body = warm ? 1.2f * a : smooth ? -.6f * a : -1.5f * a;
+        const float pres = warm ? 3.f * a : smooth ? .8f * a : 1.8f * a;
+        const float air = warm ? .4f * a : smooth ? .1f * a : .7f * a;
+        const float ratio = smooth ? 1.3f : 1.f;
+        vdComp.cfg((float)fs, -18 - 10 * a, (2.2f + 2.8f * a) * ratio, 8, .012f, .11f, 1.2f * a);
+        vdBody.set(T::Peak, (float)fs, 260, .8f, body); vdPres.set(T::Peak, (float)fs, 2600, .85f, pres); vdAir.set(T::HighShelf, (float)fs, 9000, .7f, air);
     }
     void cfgParallel(const Spec& s) {
         float thr = -36, ratio = 12, att = .003f, rel = .15f;
@@ -311,7 +323,8 @@ struct FxChain::Impl {
         awF.clear(); exHp.clear(); trFast.clear(); trSlow.clear(); tapeHp.clear(); tapeLp.clear(); hissHp.clear(); hissLp.clear(); vinHp.clear(); vinLp.clear();
         vdComp.clear(); parComp.clear(); vdBody.clear(); vdPres.clear(); vdAir.clear(); vhHp.clear(); vhShelf.clear(); vbHp.clear(); vbPk.clear(); vbHs.clear(); bcLp1.clear(); bcLp2.clear();
         for (auto& p : phAp) p[0].clear();
-        for (float& v : ph) v = 0; envFast = envSlow = awEnv = 0; flFb[0] = flFb[1] = 0; vinNoiseLp = 0; popLeft = 0;
+        for (float& v : ph) { v = 0; }
+        envFast = envSlow = awEnv = 0; flFb[0] = flFb[1] = 0; vinNoiseLp = 0; popLeft = 0;
         gateEnv = 0; lfoA = lfoB = 0;
     }
 };
@@ -414,7 +427,7 @@ void FxChain::process(float* io, int32_t n) {
         const float ek = 1.f - std::exp(-2 * PI * (quack ? 40.f : 25.f) / F);
         for (int32_t i = 0; i < n; i++) {
             const float lv = .5f * (std::fabs(io[2 * i]) + std::fabs(io[2 * i + 1])); d.awEnv += (lv - d.awEnv) * ek;
-            if ((i & 15) == 0) d.awF.set(T::BP, F, base + d.awEnv * range * 4.f, Q);
+            if (((d.sampleClock + i) & 15) == 0) d.awF.set(T::BP, F, base + d.awEnv * range * 4.f, Q);
             for (int c = 0; c < 2; c++) io[2 * i + c] = io[2 * i + c] * (1 - m) + d.awF.run(io[2 * i + c], c) * mk * m;
         }
     }
@@ -505,7 +518,7 @@ void FxChain::process(float* io, int32_t n) {
         const int stages = p == "Vintage swirl" ? 4 : 6;
         for (int32_t i = 0; i < n; i++) {
             d.ph[2] += 2 * PI * rate / F; if (d.ph[2] > 2 * PI) d.ph[2] -= 2 * PI;
-            if ((i & 7) == 0) { const float l = std::sin(d.ph[2]); for (int k = 0; k < stages; k++) { Biquad& b = d.phAp[k][0]; const float fc = clampf(450.f + k * 380.f + span * l, 60.f, F * .45f);
+            if (((d.sampleClock + i) & 7) == 0) { const float l = std::sin(d.ph[2]); for (int k = 0; k < stages; k++) { Biquad& b = d.phAp[k][0]; const float fc = clampf(450.f + k * 380.f + span * l, 60.f, F * .45f);
                 const float w = 2 * PI * fc / F, alpha = std::sin(w) / (2 * .9f), cw = std::cos(w), a0 = 1 + alpha; b.b0 = (1 - alpha) / a0; b.b1 = -2 * cw / a0; b.b2 = (1 + alpha) / a0; b.a1 = -2 * cw / a0; b.a2 = (1 - alpha) / a0; } }
             for (int c = 0; c < 2; c++) { float w = io[2 * i + c]; for (int k = 0; k < stages; k++) w = d.phAp[k][0].run(w, c); io[2 * i + c] = io[2 * i + c] * (1 - m) + w * m; }
         }
@@ -568,7 +581,7 @@ void FxChain::process(float* io, int32_t n) {
             const bool bp = sk == 1, slow = sk == 2; const float a = s->amount / 100.f, lfoHz = slow ? .12f : bp ? .5f : .3f, depthC = 700 + a * 1100, base = bp ? 1400.f : 2200.f, q = bp ? 3.2f : 2.2f, trim = bp ? 1.8f : .85f, m = s->mix;
             for (int32_t i = 0; i < n; i++) {
                 d.ph[11 + sk] += 2 * PI * lfoHz / F; if (d.ph[11 + sk] > 2 * PI) d.ph[11 + sk] -= 2 * PI;
-                if ((i & 15) == 0) d.swF[sk].set(bp ? T::BP : T::LP, F, base * std::pow(2.f, depthC * std::sin(d.ph[11 + sk]) / 1200.f), q);
+                if (((d.sampleClock + i) & 15) == 0) d.swF[sk].set(bp ? T::BP : T::LP, F, base * std::pow(2.f, depthC * std::sin(d.ph[11 + sk]) / 1200.f), q);
                 for (int c = 0; c < 2; c++) io[2 * i + c] = io[2 * i + c] * (1 - m) + d.swF[sk].run(io[2 * i + c], c) * trim * m;
             }
         }
@@ -595,6 +608,7 @@ void FxChain::process(float* io, int32_t n) {
             const float g = d.lim.gain(l, r); io[2 * i] = clampf(l * g, -1.f, 1.f); io[2 * i + 1] = clampf(r * g, -1.f, 1.f);
         }
     }
+    d.sampleClock += n;
 }
 
 }  // namespace onion

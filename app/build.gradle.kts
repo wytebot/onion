@@ -4,8 +4,23 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Release signing. Nothing secret is stored here or in gradle.properties: pass the keystore location and passwords with
+// -P properties or ONION_KEYSTORE_* environment variables (see READY-CHECKLIST.md). Debug builds never need them.
+val releaseKeystore: String? = (project.findProperty("onion.keystoreFile") as String?) ?: System.getenv("ONION_KEYSTORE_FILE")
+fun releaseSecret(prop: String, env: String): String? = (project.findProperty(prop) as String?) ?: System.getenv(env)
+
 android {
     namespace = "com.dfox.onion"
+    signingConfigs {
+        create("release") {
+            if (!releaseKeystore.isNullOrBlank()) {
+                storeFile = file(releaseKeystore)
+                storePassword = releaseSecret("onion.keystorePassword", "ONION_KEYSTORE_PASSWORD")
+                keyAlias = releaseSecret("onion.keyAlias", "ONION_KEY_ALIAS")
+                keyPassword = releaseSecret("onion.keyPassword", "ONION_KEY_PASSWORD")
+            }
+        }
+    }
     compileSdk = 35
 
     defaultConfig {
@@ -29,6 +44,13 @@ android {
 
     buildTypes {
         release {
+            signingConfig = if (releaseKeystore.isNullOrBlank()) null else signingConfigs.getByName("release")
+            if (releaseKeystore.isNullOrBlank()) {
+                gradle.taskGraph.whenReady {
+                    if (hasTask(":app:assembleRelease") || hasTask(":app:bundleRelease"))
+                        throw GradleException("Set onion.keystoreFile (or ONION_KEYSTORE_FILE) to sign the release build. Never commit the keystore or its passwords.")
+                }
+            }
             if (defaultConfig.buildConfigFields["LEGAL_BASE_URL"]?.value?.contains("YOUR-DOMAIN") == true) {
                 // Fail loudly rather than ship a release with dead legal links.
                 gradle.taskGraph.whenReady {
@@ -67,12 +89,14 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-process:2.8.7")
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.oboe:oboe:1.9.1")
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
     // Milestone 3: Firebase Auth + Credential Manager (Google sign-in); Milestone 4: Play Billing.
 }

@@ -30,6 +30,7 @@ public:
     bool startRecord(const std::string& path, bool monitor);
     double stopRecord();                 // seconds written, or -1 on failure
     double exportMix(const std::string& wavPath);   // blocking offline render of all tracks to a stereo PCM16 WAV; seconds or -1
+    double exportStem(const std::string& trackId, const std::string& wavPath);   // one track alone, full mix length; seconds or -1
     double calibrate();                  // blocking (~2 s): measured output+input round trip in ms, or -1 (needs speaker->mic path)
 
     double positionSec() const;
