@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +50,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     if (p == null) { LaunchedEffect(Unit) { onBack() }; return }
     val ctx = LocalContext.current
     var trackMenu by remember { mutableStateOf<Track?>(null) }
+    var fadeTrack by remember { mutableStateOf<Track?>(null) }
     var showPolish by remember { mutableStateOf(false) }
     var showChoir by remember { mutableStateOf(false) }
     var autoToolsOpen by remember { mutableStateOf(false) }
@@ -56,9 +58,11 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     var renameTrack by remember { mutableStateOf<Track?>(null) }
     var removeTrack by remember { mutableStateOf<Track?>(null) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var volumePanelOpen by remember { mutableStateOf(false) }
     var projectMenu by remember { mutableStateOf(false) }
     var importAsBeat by remember { mutableStateOf(true) }
     var timelineZoom by remember(id) { mutableFloatStateOf(1f) }
+    var cropMode by remember(id) { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.importAudio(id, uri, importAsBeat)
@@ -73,6 +77,10 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         OnionTopBar(p.name, onBack = { vm.stopAll(id); onBack() }, actions = {
+            IconButton(onClick = { vm.undo(id) }, enabled = ui.canUndo) { Icon(Icons.Default.Undo, "Undo") }
+            IconButton(onClick = { vm.redo(id) }, enabled = ui.canRedo) { Icon(Icons.Default.Redo, "Redo") }
+            IconButton(onClick = { volumePanelOpen = true }) { Icon(Icons.Default.VolumeUp, "Track volumes and live monitor") }
+            IconButton(onClick = { cropMode = !cropMode; if (cropMode && ui.selectedTrackId == null) vm.selectTrack(p.tracks.firstOrNull()?.id) }) { Icon(Icons.Default.Crop, if (cropMode) "Exit track crop" else "Crop track", tint = if (cropMode) C.Accent else C.Text) }
             IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Default.Tune, "Project settings") }
             IconButton(onClick = { projectMenu = true }) { Icon(Icons.Default.MoreVert, "More") }
         })
@@ -95,7 +103,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             }
         } else Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("TIMELINE", color = C.Text2, fontSize = 10.sp)
+                Text(if (cropMode) "TRACK CROP · ${p.tracks.firstOrNull { it.id == ui.selectedTrackId }?.name ?: "Select track"}" else "TIMELINE", color = if (cropMode) C.Accent else C.Text2, fontSize = 10.sp)
                 Slider(timelineZoom, { timelineZoom = it }, valueRange = 0.5f..3f, modifier = Modifier.weight(1f).height(28.dp))
                 Text("${"%.1f".format(timelineZoom)}×", color = C.Text2, fontSize = 10.sp)
             }
@@ -118,6 +126,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                     onAutomationStart = { vm.setAutomation(id, t.id, start = it) },
                     onAutomationEnd = { vm.setAutomation(id, t.id, end = it) },
                     zoom = timelineZoom,
+                    cropMode = cropMode && ui.selectedTrackId == t.id,
                     onMore = { vm.selectTrack(t.id); trackMenu = t },
                 )
             }
@@ -164,7 +173,8 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             SheetAction("Phone Mic Fix · PRO", Icons.Default.Mic) { vm.phoneMicFix(id, t.id) },
             SheetAction("Repair Take · PRO", Icons.Default.Build) { vm.repairTake(id, t.id) },
             SheetAction("Auto Level", Icons.Default.Equalizer) { vm.autoLevel(id, t.id) },
-            SheetAction("Auto Fade", Icons.Default.Tune) { val ms = (t.durationSec * 1000).toInt().coerceAtLeast(1); vm.setClipEdits(id, t.id, fadeInMs = minOf(180, ms / 4), fadeOutMs = minOf(260, ms / 4)) },
+            SheetAction("Fade In / Fade Out", Icons.Default.Tune) { vm.beginClipEditHistory(id); fadeTrack = t },
+            SheetAction("Auto Fade", Icons.Default.AutoFixHigh) { val ms = ((t.durationSec * 1000).toInt() - t.trimStartMs - t.trimEndMs).coerceAtLeast(1); vm.beginClipEditHistory(id); vm.setClipFadesLive(id, t.id, minOf(180, ms / 4), minOf(260, ms / 4)) },
             SheetAction("Rename", Icons.Default.Edit) { renameTrack = t },
             SheetAction("Duplicate", Icons.Default.ContentCopy) { vm.duplicateTrack(id, t.id) },
             SheetAction("Split clip into two parts", Icons.Default.CallSplit) { vm.splitTrack(id, t.id) },
@@ -176,6 +186,16 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             SheetAction("Delete track", Icons.Default.Delete, danger = true) { removeTrack = t },
         )) { trackMenu = null }
     }
+    fadeTrack?.let { original ->
+        val current = p.tracks.firstOrNull { it.id == original.id } ?: original
+        FadeEditorSheet(
+            track = current,
+            onFadeIn = { vm.setClipFadesLive(id, current.id, it, current.fadeOutMs) },
+            onFadeOut = { vm.setClipFadesLive(id, current.id, current.fadeInMs, it) },
+            onReset = { vm.setClipFadesLive(id, current.id, 0, 0) },
+            onDismiss = { fadeTrack = null },
+        )
+    }
     renameTrack?.let { t -> TextPromptDialog("Rename track", t.name, onDismiss = { renameTrack = null }) { vm.renameTrack(id, t.id, it) } }
     removeTrack?.let { t -> ConfirmDialog("Delete “${t.name}”?", "The take is removed from this project.", "Delete", { removeTrack = null }) { vm.removeTrack(id, t.id) } }
     if (projectMenu) ActionSheet(p.name, listOf(
@@ -183,7 +203,8 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
         SheetAction("Save all track settings", Icons.Default.Save) { vm.saveAllSettings(id); vm.notify("Saved") },
         SheetAction("Reset all tracks", Icons.Default.RestartAlt) { vm.resetAllTracks(id) },
     )) { projectMenu = false }
-    if (settingsOpen) ProjectSettingsSheet(vm, p, ui.monitorOn, ui.metronomeOn) { settingsOpen = false }
+    if (settingsOpen) ProjectSettingsSheet(vm, p, ui.metronomeOn) { settingsOpen = false }
+    if (volumePanelOpen) TrackVolumeSheet(p, ui.monitorOn, onMonitor = { vm.toggleMonitor() }, onVolume = { trackId, value -> vm.setVolumeLive(id, trackId, value) }, onBeginVolumeEdit = { vm.beginClipEditHistory(id) }, onDismiss = { volumePanelOpen = false })
 }
 
 @Composable
@@ -220,7 +241,7 @@ private fun LiveRow(level: Float) {
 }
 
 @Composable
-private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -> Unit, onArm: () -> Unit, onMute: () -> Unit, onSolo: () -> Unit, onVolume: (Float) -> Unit, onPan: (Float) -> Unit, onOffset: (Int) -> Unit, onSeek: (Float) -> Unit, onTrimStart: (Int) -> Unit, onTrimEnd: (Int) -> Unit, onFadeIn: (Int) -> Unit, onFadeOut: (Int) -> Unit, onAutomationEnabled: (Boolean) -> Unit, onAutomationStart: (Float) -> Unit, onAutomationEnd: (Float) -> Unit, zoom: Float, onMore: () -> Unit) {
+private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -> Unit, onArm: () -> Unit, onMute: () -> Unit, onSolo: () -> Unit, onVolume: (Float) -> Unit, onPan: (Float) -> Unit, onOffset: (Int) -> Unit, onSeek: (Float) -> Unit, onTrimStart: (Int) -> Unit, onTrimEnd: (Int) -> Unit, onFadeIn: (Int) -> Unit, onFadeOut: (Int) -> Unit, onAutomationEnabled: (Boolean) -> Unit, onAutomationStart: (Float) -> Unit, onAutomationEnd: (Float) -> Unit, zoom: Float, cropMode: Boolean = false, onMore: () -> Unit) {
     val color = C.TrackColors[t.colorIndex % C.TrackColors.size]
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clip(shape).background(C.Surface)
@@ -237,43 +258,86 @@ private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -
             Spacer(Modifier.width(6.dp)); ToggleChip("S", t.solo, C.Ok, onSolo)
             IconButton(onMore, Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Actions for ${t.name}") }
         }
-        // Timeline gestures: tap selects, horizontal drag nudges the clip, long-press opens its actions.
-        // A fixed 100 px/second scale keeps the gesture predictable on small phone screens.
+        // Tap selects/seeks. Long-press then drag is the only gesture that moves a clip,
+        // allowing ordinary horizontal timeline scrolling without accidentally shifting audio.
+        var clipDragging by remember(t.id) { mutableStateOf(false) }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-            WaveformStrip(t.id, color.copy(alpha = if (t.muted) 0.3f else 1f),
-                Modifier.width(this@BoxWithConstraints.maxWidth * zoom).height(42.dp).padding(vertical = 4.dp)
-                    .pointerInput(t.id, t.durationSec, t.offsetMs, zoom) {
-                        detectTapGestures(onTap = { pos -> onSelect(); if (size.width > 0) onSeek((t.offsetMs / 1000f + (pos.x / size.width) * t.durationSec).coerceAtLeast(0f)) }, onLongPress = { onMore() })
-                    }
-                    .pointerInput(t.id) {
-                        var dragMs = 0f
-                        detectDragGestures(onDragStart = { dragMs = 0f }) { change, drag ->
-                            change.consume(); dragMs += drag.x * 10f
-                            val wholeMs = dragMs.toInt()
-                            if (kotlin.math.abs(wholeMs) >= 10) { onOffset(wholeMs); dragMs -= wholeMs.toFloat() }
+                Box(Modifier.width(this@BoxWithConstraints.maxWidth * zoom).height(42.dp).padding(vertical = 4.dp)) {
+                    WaveformStrip(t.id, color.copy(alpha = if (t.muted) 0.3f else 1f),
+                        Modifier.fillMaxSize()
+                            .border(if (clipDragging) 2.dp else 0.dp, if (clipDragging) C.Accent else Color.Transparent, RoundedCornerShape(6.dp))
+                            .then(if (!cropMode) Modifier.pointerInput(t.id, t.durationSec, t.offsetMs, zoom) {
+                                detectTapGestures(onTap = { pos ->
+                                    onSelect()
+                                    if (size.width > 0) onSeek((t.offsetMs / 1000f + (pos.x / size.width) * t.durationSec).coerceAtLeast(0f))
+                                })
+                            }.pointerInput(t.id, t.offsetMs) {
+                                var dragMs = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { dragMs = 0f; clipDragging = true; onSelect() },
+                                    onDragEnd = { clipDragging = false },
+                                    onDragCancel = { clipDragging = false }
+                                ) { change, drag ->
+                                    change.consume()
+                                    dragMs += drag.x * 10f
+                                    val wholeMs = dragMs.toInt()
+                                    if (kotlin.math.abs(wholeMs) >= 10) { onOffset(wholeMs); dragMs -= wholeMs.toFloat() }
+                                }
+                            } else Modifier)
+                    if (cropMode && t.durationSec > 0f) {
+                        val maxMs = (t.durationSec * 1000f).toInt().coerceAtLeast(1)
+                        var activeBoundary by remember(t.id) { mutableIntStateOf(0) }
+                        Canvas(Modifier.fillMaxSize().pointerInput(t.id, t.trimStartMs, t.trimEndMs, maxMs) {
+                            detectDragGestures(
+                                onDragStart = { pos ->
+                                    val startX = t.trimStartMs.toFloat() / maxMs * size.width
+                                    val endX = (maxMs - t.trimEndMs).toFloat() / maxMs * size.width
+                                    activeBoundary = if (kotlin.math.abs(pos.x - startX) <= kotlin.math.abs(pos.x - endX)) 1 else 2
+                                },
+                                onDragEnd = { activeBoundary = 0 },
+                                onDragCancel = { activeBoundary = 0 }
+                            ) { change, drag ->
+                                change.consume()
+                                val ms = ((change.position.x / size.width.coerceAtLeast(1)) * maxMs).toInt().coerceIn(0, maxMs)
+                                if (activeBoundary == 1) onTrimStart(ms.coerceAtMost(maxMs - t.trimEndMs))
+                                else if (activeBoundary == 2) onTrimEnd((maxMs - ms).coerceAtMost(maxMs - t.trimStartMs))
+                            }
+                        }) {
+                            val sx = t.trimStartMs.toFloat() / maxMs * size.width
+                            val ex = (maxMs - t.trimEndMs).toFloat() / maxMs * size.width
+                            drawRect(C.Danger.copy(alpha = .22f), Offset.Zero, androidx.compose.ui.geometry.Size(sx, size.height))
+                            drawRect(C.Danger.copy(alpha = .22f), Offset(ex, 0f), androidx.compose.ui.geometry.Size((size.width - ex).coerceAtLeast(0f), size.height))
+                            drawLine(C.Accent, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+                            drawLine(C.Accent, Offset(ex, 0f), Offset(ex, size.height), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+                            drawCircle(C.Accent, 6.dp.toPx(), Offset(sx, size.height / 2))
+                            drawCircle(C.Accent, 6.dp.toPx(), Offset(ex, size.height / 2))
                         }
                     }
-                    )
+                }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("CLIP ${if (t.offsetMs >= 0) "+" else ""}${t.offsetMs} ms", color = C.Text2, fontSize = 10.sp, modifier = Modifier.weight(1f))
-            Text("Tap select · hold menu · drag move", color = C.Text2.copy(alpha = .75f), fontSize = 9.sp)
+            Text(if (clipDragging) "Moving clip…" else "Tap select · hold + drag to move · ⋮ for menu", color = C.Text2.copy(alpha = .75f), fontSize = 9.sp)
+        }
+        if (cropMode) {
+            Text("Drag the vertical IN / OUT lines. Shaded audio is excluded; drag either line back to restore it. Undo / Redo is available in the toolbar.", color = C.Accent, fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp, bottom = 2.dp))
         }
         if (t.durationSec > 0f) {
             val maxMs = (t.durationSec * 1000).toInt().coerceAtLeast(1)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("IN", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(28.dp))
-                Slider(t.trimStartMs.toFloat(), { onTrimStart(it.toInt().coerceAtMost(maxMs - t.trimEndMs)) }, valueRange = 0f..(maxMs - t.trimEndMs).coerceAtLeast(0).toFloat(), modifier = Modifier.weight(1f).height(25.dp))
-                Text("${t.trimStartMs}ms", color = C.Text2, fontSize = 9.sp)
+            if (!cropMode) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("IN", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(36.dp))
+                    Slider(t.trimStartMs.toFloat(), { onTrimStart(it.toInt().coerceAtMost(maxMs - t.trimEndMs)) }, valueRange = 0f..(maxMs - t.trimEndMs).coerceAtLeast(0).toFloat(), modifier = Modifier.weight(1f).height(25.dp))
+                    Text("${t.trimStartMs}ms", color = C.Text2, fontSize = 9.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("OUT", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(36.dp))
+                    Slider(t.trimEndMs.toFloat(), { onTrimEnd(it.toInt().coerceAtMost(maxMs - t.trimStartMs)) }, valueRange = 0f..(maxMs - t.trimStartMs).coerceAtLeast(0).toFloat(), modifier = Modifier.weight(1f).height(25.dp))
+                    Text("${t.trimEndMs}ms", color = C.Text2, fontSize = 9.sp)
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("OUT", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(28.dp))
-                Slider(t.trimEndMs.toFloat(), { onTrimEnd(it.toInt().coerceAtMost(maxMs - t.trimStartMs)) }, valueRange = 0f..(maxMs - t.trimStartMs).coerceAtLeast(0).toFloat(), modifier = Modifier.weight(1f).height(25.dp))
-                Text("${t.trimEndMs}ms", color = C.Text2, fontSize = 9.sp)
-            }
-            FadeCurveControl(t.fadeInMs, t.fadeOutMs, (maxMs - t.trimStartMs - t.trimEndMs).coerceAtLeast(1), onFadeIn, onFadeOut)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("AUTO", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(36.dp))
                 Switch(t.automationEnabled, { /* automation is stored with the project and rendered by the native mixer */ onAutomationEnabled(it) }, modifier = Modifier.height(28.dp))
@@ -281,12 +345,6 @@ private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -
                 Slider(t.automationStartVolume, onAutomationStart, valueRange = 0f..1.5f, modifier = Modifier.weight(1f).height(24.dp))
                 Slider(t.automationEndVolume, onAutomationEnd, valueRange = 0f..1.5f, modifier = Modifier.weight(1f).height(24.dp))
             }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("VOL", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(28.dp))
-            Slider(t.volume, onVolume, valueRange = 0f..1.5f,
-                colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color, inactiveTrackColor = C.Surface3),
-                modifier = Modifier.weight(1f).height(28.dp))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("PAN", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(28.dp))
@@ -298,42 +356,61 @@ private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FadeCurveControl(fadeInMs: Int, fadeOutMs: Int, durationMs: Int, onFadeIn: (Int) -> Unit, onFadeOut: (Int) -> Unit) {
-    val currentIn by rememberUpdatedState(fadeInMs)
-    val currentOut by rememberUpdatedState(fadeOutMs)
-    val sendIn by rememberUpdatedState(onFadeIn)
-    val sendOut by rememberUpdatedState(onFadeOut)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("FADE", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(36.dp))
-        Canvas(Modifier.weight(1f).height(34.dp).pointerInput(durationMs) {
-            var active = 0
-            detectDragGestures(onDragStart = { start ->
-                val left = currentIn.toFloat() / durationMs * size.width
-                val right = size.width - currentOut.toFloat() / durationMs * size.width
-                active = if (kotlin.math.abs(start.x - left) <= kotlin.math.abs(start.x - right)) 0 else 1
-            }) { change, _ ->
-                change.consume()
-                val ratio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                if (active == 0) sendIn((ratio * durationMs).toInt().coerceAtMost(durationMs - currentOut))
-                else sendOut(((1f - ratio) * durationMs).toInt().coerceAtMost(durationMs - currentIn))
+private fun FadeEditorSheet(track: Track, onFadeIn: (Int) -> Unit, onFadeOut: (Int) -> Unit, onReset: () -> Unit, onDismiss: () -> Unit) {
+    val available = ((track.durationSec * 1000).toInt() - track.trimStartMs - track.trimEndMs).coerceAtLeast(0)
+    val maxFade = minOf(2000, available)
+    val fadeIn = track.fadeInMs.coerceIn(0, maxFade)
+    val fadeOut = track.fadeOutMs.coerceIn(0, (maxFade - fadeIn).coerceAtLeast(0))
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("FADE", color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(track.name, color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            FadeCurvePreview(fadeIn, fadeOut, available)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("FADE IN", color = C.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Gradually rise from silence", color = C.Text2, fontSize = 10.sp)
+                }
+                Text(if (fadeIn == 0) "Off" else "${fadeIn} ms", color = C.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
-        }) {
-            val left = (fadeInMs.toFloat() / durationMs * size.width).coerceIn(0f, size.width)
-            val right = (size.width - fadeOutMs.toFloat() / durationMs * size.width).coerceIn(left, size.width)
-            val mid = size.height * .72f
-            val top = size.height * .18f
-            drawLine(C.Border, Offset(0f, mid), Offset(size.width, mid), 2.dp.toPx())
-            val fadeInPath = Path().apply { moveTo(0f, mid); quadraticTo(left * .45f, mid, left, top) }
-            val fadeOutPath = Path().apply { moveTo(right, top); quadraticTo(right + (size.width - right) * .55f, mid, size.width, mid) }
-            drawPath(fadeInPath, C.Accent, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-            drawPath(fadeOutPath, C.Accent, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-            drawLine(C.Accent, Offset(left, top), Offset(left, size.height), 1.dp.toPx())
-            drawLine(C.Accent, Offset(right, top), Offset(right, size.height), 1.dp.toPx())
-            drawCircle(C.Accent, 5.dp.toPx(), Offset(left, top))
-            drawCircle(C.Accent, 5.dp.toPx(), Offset(right, top))
+            Slider(value = fadeIn.toFloat(), onValueChange = { onFadeIn(it.toInt().coerceAtMost((maxFade - fadeOut).coerceAtLeast(0))) }, valueRange = 0f..maxFade.toFloat(), steps = 0)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("FADE OUT", color = C.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Gradually fall to silence", color = C.Text2, fontSize = 10.sp)
+                }
+                Text(if (fadeOut == 0) "Off" else "${fadeOut} ms", color = C.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Slider(value = fadeOut.toFloat(), onValueChange = { onFadeOut(it.toInt().coerceAtMost((maxFade - fadeIn).coerceAtLeast(0))) }, valueRange = 0f..maxFade.toFloat(), steps = 0)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onReset) { Text("Reset", color = C.Text2) }
+                Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("Done", color = Color.White) }
+            }
         }
-        Text("IN / OUT", color = C.Text2, fontSize = 9.sp)
+    }
+}
+
+@Composable
+private fun FadeCurvePreview(fadeInMs: Int, fadeOutMs: Int, durationMs: Int) {
+    Canvas(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(12.dp)).background(C.Surface3).padding(8.dp)) {
+        val w = size.width; val h = size.height; val mid = h * .82f; val peak = h * .12f
+        val safeDuration = durationMs.coerceAtLeast(1)
+        val left = (fadeInMs.toFloat() / safeDuration * w).coerceIn(0f, w)
+        val right = (w - fadeOutMs.toFloat() / safeDuration * w).coerceIn(left, w)
+        drawLine(C.Border, Offset(0f, mid), Offset(w, mid), 1.dp.toPx())
+        val path = Path().apply {
+            moveTo(0f, mid)
+            if (left > 0f) quadraticTo(left * .45f, mid, left, peak) else lineTo(0f, peak)
+            lineTo(right, peak)
+            if (fadeOutMs > 0) quadraticTo(right + (w - right) * .55f, mid, w, mid) else lineTo(w, peak)
+        }
+        drawPath(path, C.Accent, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+        drawLine(C.Accent.copy(alpha = .55f), Offset(left, peak), Offset(left, h), 1.dp.toPx())
+        drawLine(C.Accent.copy(alpha = .55f), Offset(right, peak), Offset(right, h), 1.dp.toPx())
+        drawCircle(C.Accent, 5.dp.toPx(), Offset(left, peak))
+        drawCircle(C.Accent, 5.dp.toPx(), Offset(right, peak))
     }
 }
 
@@ -371,7 +448,66 @@ private fun DockButton(icon: ImageVector, label: String, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectSettingsSheet(vm: OnionViewModel, p: Project, monitor: Boolean, metronome: Boolean, onDismiss: () -> Unit) {
+private fun TrackVolumeSheet(
+    project: Project,
+    monitor: Boolean,
+    onMonitor: () -> Unit,
+    onVolume: (String, Float) -> Unit,
+    onBeginVolumeEdit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("MIXER", color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("Track volume", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Headphones, contentDescription = null, tint = if (monitor) C.Accent else C.Text2)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Live input monitor", color = C.Text, fontWeight = FontWeight.SemiBold)
+                    Text("Hear your microphone through connected headphones while recording.", color = C.Text2, fontSize = 11.sp)
+                }
+                Switch(checked = monitor, onCheckedChange = { onMonitor() })
+            }
+            HorizontalDivider(color = C.Border)
+            if (project.tracks.isEmpty()) {
+                Text("Record or import a layer to control its volume.", color = C.Text2, fontSize = 12.sp)
+            } else {
+                project.tracks.forEach { track ->
+                    var historyStarted by remember(track.id) { mutableStateOf(false) }
+                    val trackColor = C.TrackColors[track.colorIndex % C.TrackColors.size]
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(track.name, color = C.Text, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (track.muted) Text("MUTED", color = C.Danger, fontSize = 9.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("${(track.volume * 100).toInt()}%", color = trackColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Slider(
+                            value = track.volume,
+                            onValueChange = { value ->
+                                if (!historyStarted) { onBeginVolumeEdit(); historyStarted = true }
+                                onVolume(track.id, value)
+                            },
+                            onValueChangeFinished = { historyStarted = false },
+                            valueRange = 0f..1.5f,
+                            colors = SliderDefaults.colors(thumbColor = trackColor, activeTrackColor = trackColor, inactiveTrackColor = C.Surface3),
+                            modifier = Modifier.fillMaxWidth().height(30.dp)
+                        )
+                    }
+                }
+            }
+            Text("Volume changes affect the live mix and exported audio. Input monitoring requires headphones to prevent feedback.", color = C.Text2, fontSize = 10.sp)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProjectSettingsSheet(vm: OnionViewModel, p: Project, metronome: Boolean, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismiss, containerColor = C.Surface2) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Project settings", fontWeight = FontWeight.SemiBold, color = C.Text, fontSize = 18.sp)
@@ -383,7 +519,6 @@ private fun ProjectSettingsSheet(vm: OnionViewModel, p: Project, monitor: Boolea
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SCALES.forEach { s -> FilterChip(p.scale == s, { vm.setKey(p.id, p.musicalKey, s) }, { Text(s) }) }
             }
-            SwitchRow("Input monitoring", "Needs headphones — turns off if they're unplugged", monitor) { vm.toggleMonitor() }
             SwitchRow("Metronome", "Click track while recording", metronome) { vm.toggleMetronome() }
         }
     }
