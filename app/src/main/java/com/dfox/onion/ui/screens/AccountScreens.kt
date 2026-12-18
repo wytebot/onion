@@ -33,6 +33,7 @@ import com.dfox.onion.ui.theme.OnionColors as C
 @Composable
 fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.refreshPro() }
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         OnionTopBar("Onion Pro", onBack = onBack)
         val activity = LocalContext.current as? android.app.Activity
@@ -48,6 +49,22 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
             }
             if (ui.userEmail == null) PrimaryButton(if (ui.accountBusy) "…" else "Sign in", { activity?.let(vm::signIn) }, enabled = !ui.accountBusy)
             else SubtleButton("Sign out", { vm.signOut(activity) })
+        }
+        if (ui.billingPending) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(12.dp)).background(C.Surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.HourglassTop, null, tint = C.Accent)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Payment awaiting confirmation", color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Onion checks with the billing server when you return. Pro unlocks only after verification.", color = C.Text2, fontSize = 11.sp)
+                }
+                TextButton(onClick = vm::refreshPro) { Text("Check", color = C.Accent) }
+            }
+        }
+        if (ui.userEmail != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = vm::refreshPro, enabled = !ui.accountBusy) { Text("Restore / refresh Pro", color = C.Accent) }
+            }
         }
         SectionTitle("Unlock everything", "Everything is free to try while you create. Exporting a mix that uses Pro features needs a plan. No automatic renewal.")
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -79,6 +96,25 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.width(12.dp))
                     PrimaryButton(if (ui.userEmail == null) "Sign in" else "Choose", { activity?.let { vm.buy(plan.id, it, currency) } }, enabled = !ui.accountBusy)
+                }
+            }
+        }
+        if (ui.userEmail != null) {
+            SectionTitle("Payment history", "Recent billing attempts from your Onion account.")
+            if (ui.billingTransactions.isEmpty()) {
+                Text(if (ui.billingHistoryAvailable) "No payments found yet." else "Payment history is unavailable. Check your connection and refresh.", Modifier.padding(horizontal = 16.dp), color = C.Text3, fontSize = 12.sp)
+            } else {
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ui.billingTransactions.forEach { tx ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${tx.plan.replaceFirstChar { it.uppercase() }} · ${tx.status.replace('_', ' ')}", color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Text(tx.reference, color = C.Text3, fontSize = 9.sp)
+                                Text(if (tx.createdAt > 0) java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(tx.createdAt)) else "Date unavailable", color = C.Text2, fontSize = 10.sp)
+                            }
+                            Text(if (tx.currency == "USD") "$" + "%.2f".format(tx.amount) else "₦" + String.format("%,.0f", tx.amount), color = C.Text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
                 }
             }
         }

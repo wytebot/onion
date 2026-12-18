@@ -149,6 +149,8 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             SheetAction("Auto Clean · PRO", Icons.Default.AutoFixHigh) { target?.let { vm.autoClean(id, it.id) } ?: vm.notify("Select a vocal take first") },
             SheetAction("Denoise Voice · PRO", Icons.Default.GraphicEq) { target?.let { vm.denoiseVoice(id, it.id) } ?: vm.notify("Select a vocal take first") },
             SheetAction("Auto Key Corrector · PRO", Icons.Default.Tune) { target?.let { vm.autoKeyCorrect(id, it.id) } ?: vm.notify("Select a vocal take first") },
+            SheetAction("Phone Mic Fix · PRO", Icons.Default.Mic) { target?.let { vm.phoneMicFix(id, it.id) } ?: vm.notify("Select a vocal take first") },
+            SheetAction("Repair Take · PRO", Icons.Default.Build) { target?.let { vm.repairTake(id, it.id) } ?: vm.notify("Select a vocal take first") },
             SheetAction("Auto Level", Icons.Default.Equalizer) { target?.let { vm.autoLevel(id, it.id) } ?: vm.notify("Select a vocal take first") },
         )) { autoToolsOpen = false }
     }
@@ -159,6 +161,8 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             SheetAction("Auto Clean · PRO", Icons.Default.AutoFixHigh) { vm.autoClean(id, t.id) },
             SheetAction("Denoise Voice · PRO", Icons.Default.GraphicEq) { vm.denoiseVoice(id, t.id) },
             SheetAction("Auto Key Corrector · PRO", Icons.Default.Tune) { vm.autoKeyCorrect(id, t.id) },
+            SheetAction("Phone Mic Fix · PRO", Icons.Default.Mic) { vm.phoneMicFix(id, t.id) },
+            SheetAction("Repair Take · PRO", Icons.Default.Build) { vm.repairTake(id, t.id) },
             SheetAction("Auto Level", Icons.Default.Equalizer) { vm.autoLevel(id, t.id) },
             SheetAction("Auto Fade", Icons.Default.Tune) { val ms = (t.durationSec * 1000).toInt().coerceAtLeast(1); vm.setClipEdits(id, t.id, fadeInMs = minOf(180, ms / 4), fadeOutMs = minOf(260, ms / 4)) },
             SheetAction("Rename", Icons.Default.Edit) { renameTrack = t },
