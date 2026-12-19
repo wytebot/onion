@@ -224,6 +224,10 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun project(id: String?): Project? = _ui.value.projects.firstOrNull { it.id == id }
     fun notify(msg: String?) = _ui.update { it.copy(message = msg) }
+    /** Routine success confirmations (undo, apply, save, sign-in…) stay silent: the UI already shows the result.
+     *  Only errors, blockers and payment/export outcomes go through [notify] and appear as a toast. */
+    @Suppress("UNUSED_PARAMETER")
+    fun ack(msg: String) = Unit
     fun setQuery(q: String) = _ui.update { it.copy(query = q) }
     fun toggleHaptics() = _ui.update { it.copy(hapticsOn = !it.hapticsOn) }
     fun toggleMonitor() {
@@ -247,7 +251,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             else {
                 engine.setLatencyMs(ms)
                 prefs.edit().putFloat("latency_ms", ms).apply()
-                notify("Mic timing set: ${ms.toInt()} ms")
+                ack("Mic timing set: ${ms.toInt()} ms")
             }
         }
     }
@@ -255,7 +259,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().remove("latency_ms").apply()
         _ui.update { it.copy(latencyMs = null) }
         engine.setLatencyMs(null)
-        notify("Mic timing back to automatic")
+        ack("Mic timing back to automatic")
     }
     fun toggleMetronome() {
         _ui.update { it.copy(metronomeOn = !it.metronomeOn) }
@@ -306,7 +310,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         redoStacks.getOrPut(pid) { ArrayDeque() }.addLast(current)
         commit(stack.removeLast(), touch = false, recordHistory = false)
         refreshHistoryState(pid)
-        notify("Undo")
+        ack("Undo")
     }
     fun redo(pid: String) {
         val stack = redoStacks[pid] ?: return
@@ -315,7 +319,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         undoStacks.getOrPut(pid) { ArrayDeque() }.addLast(current)
         commit(stack.removeLast(), touch = false, recordHistory = false)
         refreshHistoryState(pid)
-        notify("Redo")
+        ack("Redo")
     }
 
     fun newProject(): String {
@@ -389,12 +393,12 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }.getOrNull()?.substringBeforeLast('.')
             } ?: "Imported audio"
-            notify("Importing “$name”…")
+            ack("Importing “$name”…")
             val dest = File(store.audioDir(pid), "import-${System.currentTimeMillis()}.wav")
             withContext(Dispatchers.IO) { runCatching { AudioImporter.toWav(ctx, uri, dest) } }
                 .onSuccess { dur ->
                     addTrack(pid, name, if (asBeat) TrackKind.Beat else TrackKind.Vocal, dur, dest.absolutePath)
-                    notify("Added “$name”")
+                    ack("Added “$name”")
                 }
                 .onFailure { dest.delete(); notify("Couldn't read that audio file") }
         }
@@ -493,7 +497,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         if (!adjacent) { notify("The next track is not the matching adjacent split part"); return }
         val merged = a.copy(trimEndMs = b.trimEndMs, fadeOutMs = b.fadeOutMs)
         commit(p.copy(tracks = p.tracks.filterNot { it.id == b.id }.map { if (it.id == a.id) merged else it }))
-        notify("Split clips merged")
+        ack("Split clips merged")
     }
     fun setAutomation(pid: String, tid: String, enabled: Boolean? = null, start: Float? = null, end: Float? = null) = editTrack(pid, tid) { t ->
         t.copy(automationEnabled = enabled ?: t.automationEnabled, automationStartVolume = (start ?: t.automationStartVolume).coerceIn(0f, 1.5f), automationEndVolume = (end ?: t.automationEndVolume).coerceIn(0f, 1.5f))
@@ -541,7 +545,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 if (card.autoPan) fx["autopan"] = EffectState(true, 100, card.presets["autopan"] ?: "Smooth sweep", 100)
                 track.copy(effects = fx, pan = card.pan ?: if (card.autoPan) 0f else track.pan).withPremium(cardId, card.name, PremiumKind.Chain)
             }
-            notify("${card.name} applied · Pro preview")
+            ack("${card.name} applied · Pro preview")
         }
     }
 
@@ -549,7 +553,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
         if (t.kind == TrackKind.Beat) { notify("Genre presets are for voice tracks, not the beat"); return }
         editTrack(pid, tid) { it.copy(effects = applyGenrePreset(it.effects, preset)) }
-        notify("${preset.name} applied")
+        ack("${preset.name} applied")
     }
     fun resetTrackEffects(pid: String, tid: String) = editTrack(pid, tid) { it.copy(effects = emptyMap(), volume = 1f, pan = 0f) }
     fun resetAllTracks(pid: String) = edit(pid) { p -> p.copy(tracks = p.tracks.map { it.copy(effects = emptyMap(), volume = 1f, pan = 0f) }) }
@@ -598,7 +602,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                     cancelRecordStart = false
                     val take = withContext(Dispatchers.IO) { engine.stopRecording() }
                     if (take.file != null) commitTake(pid, take)
-                    notify("Recording saved")
+                    ack("Recording saved")
                 }
             }
         }
@@ -618,7 +622,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             if (project(pid) == null) { take.file?.let { File(it).delete() }; return@launch }
             if (take.file == null) { notify(if (why != null) "$why. Nothing was recorded" else "Nothing was recorded"); return@launch }
             commitTake(pid, take)
-            notify(if (why != null) "$why. Your take was saved" else "Recording saved")
+            ack(if (why != null) "$why. Your take was saved" else "Recording saved")
         }
     }
     /** A finished take goes onto the armed layer (empty, or re-recorded; Undo brings the old take back), otherwise onto a new vocal layer. */
@@ -848,7 +852,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             if (current != base) current.delete()
             editTrack(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = base.absolutePath, durationSec = dur) }
             endVocalJob(poller)
-            notify("Vocal polished")
+            ack("Vocal polished")
         }
     }
 
@@ -879,7 +883,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 if (premium) moved.withPremium("render:${premiumSlug(label)}", label, PremiumKind.Render) else moved
             }
             endVocalJob(poller)
-            notify("$label complete · original is recoverable")
+            ack("$label complete · original is recoverable")
         }
     }
 
@@ -932,7 +936,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val polished = t.audioFile?.let(::File)
         editTrack(pid, tid) { it.copy(audioFile = orig.absolutePath, sourceFile = null, durationSec = DfoxArchive.wavDurationSec(orig) ?: it.durationSec) }
         if (polished != null && polished != orig) polished.delete()
-        notify("Original take restored")
+        ack("Original take restored")
     }
 
     /** Builds [count] harmony voices from a vocal take; each becomes its own choir track, time-locked to the original. */
@@ -966,7 +970,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             if (added.isEmpty()) { notify("Harmony generation failed on this take. Try a shorter take or fewer voices."); return@launch }
             edit(pid, touch = true) { pr -> val at = pr.tracks.indexOfFirst { it.id == tid }; val l = pr.tracks.toMutableList(); l.addAll(if (at < 0) 0 else at + 1, added); pr.copy(tracks = l) }
             selectTrack(added.first().id)
-            notify("${harmonyStackName(added.size)} ready: ${added.size} harmony track${if (added.size > 1) "s" else ""} added")
+            ack("${harmonyStackName(added.size)} ready: ${added.size} harmony track${if (added.size > 1) "s" else ""} added")
         }
     }
 
@@ -1042,7 +1046,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(accountBusy = true) }
         viewModelScope.launch {
             when (val r = auth.signIn(activity)) {
-                is AuthRepo.SignIn.Ok -> { _ui.update { it.copy(userEmail = r.email) }; notify("Signed in as ${r.email}"); refreshPro() }
+                is AuthRepo.SignIn.Ok -> { _ui.update { it.copy(userEmail = r.email) }; ack("Signed in as ${r.email}"); refreshPro() }
                 AuthRepo.SignIn.Cancelled -> {}
                 is AuthRepo.SignIn.Failed -> notify(r.reason)
             }
@@ -1056,7 +1060,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             proCache.clear()
             clearPendingPayment()
             _ui.update { it.copy(userEmail = null, proPlan = null, proExpiresAt = 0L) }
-            notify("Signed out")
+            ack("Signed out")
         }
     }
 

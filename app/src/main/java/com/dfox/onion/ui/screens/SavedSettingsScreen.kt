@@ -47,7 +47,7 @@ fun SavedSettingsScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onOp
                         Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(s.savedAt)), color = C.Text2, fontSize = 11.sp)
                         Text("$on effect${if (on == 1) "" else "s"} on · ${(s.volume * 100).toInt()}% volume", color = C.Text2, fontSize = 11.sp)
                     }
-                    PrimaryButton("Restore", { vm.restoreSetting(id, s); vm.notify("Restored ${s.trackName}") }, enabled = exists)
+                    PrimaryButton("Restore", { vm.restoreSetting(id, s); vm.ack("Restored ${s.trackName}") }, enabled = exists)
                     IconButton({ vm.deleteSetting(id, s.id) }) { Icon(Icons.Default.Delete, "Delete saved settings", tint = C.Text2) }
                 }
             }

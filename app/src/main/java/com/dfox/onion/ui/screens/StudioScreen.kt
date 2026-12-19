@@ -151,7 +151,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             vm.selectTrack(tid)
             if (vm.ui.value.armedTrackId == tid) {
                 val t = p.tracks.firstOrNull { it.id == tid }
-                vm.notify(if (t?.audioFile == null) "${t?.name ?: "Layer"} armed · ready to record" else "${t.name} armed · the next take replaces it (Undo brings it back)")
+                vm.ack(if (t?.audioFile == null) "${t?.name ?: "Layer"} armed · ready to record" else "${t.name} armed · the next take replaces it (Undo brings it back)")
             }
         },
         onMute = { vm.toggleMute(id, it) },
@@ -161,7 +161,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
         onAddLayer = {
             val n = p.tracks.count { it.kind != TrackKind.Beat } + 1
             val nid = vm.addTrack(id, "Vocal $n", TrackKind.Vocal)
-            if (nid != null) { vm.arm(nid); vm.notify("Layer added · press record") }
+            if (nid != null) { vm.arm(nid); vm.ack("Layer added · press record") }
         },
         onSeek = { vm.seekTo(it) },
         onClipTap = { t, rect ->
@@ -182,7 +182,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                 lyricsMode = lyricsMode, meterOpen = meterOpen,
                 onBack = { vm.stopAll(id); onBack() },
                 onMode = { lyricsMode = it },
-                onSave = { vm.notify("Project saved") },
+                onSave = { vm.ack("Project saved") },
                 onMeters = { meterOpen = !meterOpen; prefs.edit().putBoolean("studio_meters", meterOpen).apply() },
                 onSettings = { settingsOpen = true },
             )
@@ -241,9 +241,9 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                 ToolIcon(if (eng.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (eng.playing) "Pause tracks" else "Play tracks", bright = true, pressed = eng.playing) { vm.togglePlay() }
                 ToolIcon(Icons.Default.Tune, "Mixer: Live and layer volume", bright = true, pressed = mixerOpen) { mixerOpen = !mixerOpen }
                 ToolIcon(Icons.Default.Crop, if (cropMode) "Crop is on. Tap to turn off" else "Crop: trim the start or end of a clip", bright = true, pressed = cropMode) {
-                    if (cropMode) { cropMode = false; vm.notify("Crop off") }
+                    if (cropMode) { cropMode = false; vm.ack("Crop off") }
                     else if (eng.playing || eng.recording) vm.notify("Stop playback before cropping")
-                    else { cropMode = true; clipMenu = null; vm.notify("Crop on: drag the white handles at the start or end of a clip. Drag back out to restore.") }
+                    else { cropMode = true; clipMenu = null; vm.ack("Crop on: drag the white handles at the start or end of a clip. Drag back out to restore.") }
                 }
             }
 
@@ -281,7 +281,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                     add(MenuItemSpec("Fade", Icons.Default.TrendingUp) { fadeTool = ClipAnchor(t.id, rect); clipMenu = null })
                     if (windowMs(t) >= 1000) add(MenuItemSpec("Split in two", Icons.Default.CallSplit) { vm.splitTrack(id, t.id); clipMenu = null })
                     if (canMerge) add(MenuItemSpec("Merge with next part", Icons.Default.MergeType) { vm.mergeSplitPart(id, t.id); clipMenu = null })
-                    add(MenuItemSpec("Copy", Icons.Default.ContentCopy) { clipboardId = t.id; vm.notify("Clip copied"); clipMenu = null })
+                    add(MenuItemSpec("Copy", Icons.Default.ContentCopy) { clipboardId = t.id; vm.ack("Clip copied"); clipMenu = null })
                     add(MenuItemSpec("Paste at playhead", Icons.Default.ContentPaste) {
                         val src = p.tracks.firstOrNull { it.id == clipboardId }
                         if (src == null) vm.notify("Copy a clip first")
@@ -291,14 +291,14 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                     if (!isBeat) {
                         add(MenuItemSpec("De-esser", Icons.Default.AutoFixHigh) {
                             vm.applyPreset(id, t.id, "deesser", "Soft S control")
-                            vm.notify("De-esser on · tap its icon under the dock to adjust")
+                            vm.ack("De-esser on · tap its icon under the dock to adjust")
                             clipMenu = null
                         })
                         add(MenuItemSpec("Denoise Voice", Icons.Default.AutoFixHigh, pro = true) { vm.denoiseVoice(id, t.id); clipMenu = null })
                         add(MenuItemSpec("Auto Key Corrector", Icons.Default.AutoFixHigh, pro = true) { vm.autoKeyCorrect(id, t.id); clipMenu = null })
                     }
                     add(MenuItemSpec("More…", Icons.Default.MoreHoriz) { trackMenu = t; clipMenu = null })
-                    add(MenuItemSpec("Remove", Icons.Default.Delete, danger = true) { vm.removeTrack(id, t.id); vm.notify("Clip removed"); clipMenu = null })
+                    add(MenuItemSpec("Remove", Icons.Default.Delete, danger = true) { vm.removeTrack(id, t.id); vm.ack("Clip removed"); clipMenu = null })
                 }
                 ClipMenuOverlay(items, rect, rootOrigin, showPro = ui.proPlan == null, onDismiss = { clipMenu = null })
             }
