@@ -82,6 +82,9 @@ import com.dfox.onion.ui.theme.OnionColors as C
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -91,6 +94,7 @@ val StudioPurple = Color(0xFFD27FDD)
 private val PlayheadWhite = Color.White
 private val InfoW = 104.dp
 private val RowH = 76.dp
+private val HandleInset = 8.dp
 private val SelectedRow = Color(0x47793886)
 
 /** Length of the audible part of a clip after Crop, in ms. */
@@ -119,7 +123,10 @@ fun previewTrack(d: ActiveDrag, scrollPx: Float, ppsPx: Float, snapSec: (Float) 
         DragKind.CropStart -> {
             val lo = if (canRestore) 0 else b.trimStartMs
             val hi = (maxMs - b.trimEndMs - 50).coerceAtLeast(lo)
-            val s = (b.trimStartMs + dxMs).coerceIn(lo, hi)
+            // A clip that starts before 0 has an inaudible head: the handle sits at the visible edge (x = 0), so the first drag
+            // first drops that hidden head (audio stays exactly where it is) and then trims from the visible edge.
+            val hidden = (-b.offsetMs).coerceAtLeast(0)
+            val s = (b.trimStartMs + hidden + dxMs).coerceIn(lo, hi)
             b.copy(trimStartMs = s, offsetMs = (b.offsetMs + (s - b.trimStartMs)).coerceAtLeast(-2000))
         }
         DragKind.CropEnd -> {
@@ -135,6 +142,7 @@ class TimelineActions(
     val onSelect: (String) -> Unit,
     val onArm: (String) -> Unit,
     val onMute: (String) -> Unit,
+    val onSolo: (String) -> Unit,
     val onDelete: (Track) -> Unit,
     val onTrackActions: (Track) -> Unit,
     val onAddLayer: () -> Unit,
@@ -185,7 +193,7 @@ fun StudioTimeline(
     snapOn: Boolean,
     bpm: Int,
     cropMode: Boolean,
-    livePeaks: List<Float>,
+    livePeaks: LivePeaks,
     recordFrom: Float,
     hScroll: ScrollState,
     actions: TimelineActions,
@@ -263,13 +271,17 @@ fun StudioTimeline(
             val vScroll = rememberScrollState()
             Column(Modifier.weight(1f).verticalScroll(vScroll)) {
                 AddLayerRow(actions.onAddLayer)
-                if (eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom)
-                ordered.forEach { t ->
+                // The take lands after the last non-beat layer, so the live row sits exactly there: on stop it turns into that
+                // layer's row without anything above it changing height, and the list doesn't jump.
+                val liveAt = ordered.indexOfLast { it.kind != TrackKind.Beat } + 1
+                ordered.forEachIndexed { i, t ->
+                    if (i == liveAt && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom)
                     TrackRow(
                         t = t, m = m, widthDp = widthDp, peaksKey = t.audioFile,
                         active = drag, setDrag = { drag = it }, actions = actions,
                     )
                 }
+                if (liveAt >= ordered.size && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom)
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -364,8 +376,11 @@ private fun AddLayerRow(onAdd: () -> Unit) {
 }
 
 @Composable
-private fun LiveRow(m: Metrics, widthDp: Float, peaks: List<Float>, recordFrom: Float) {
-    Row(Modifier.fillMaxWidth().height(RowH)) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun LiveRow(m: Metrics, widthDp: Float, peaks: LivePeaks, recordFrom: Float) {
+    val bring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    LaunchedEffect(Unit) { bring.bringIntoView() }          // recording started: make sure the row being recorded is on screen
+    Row(Modifier.fillMaxWidth().height(RowH).bringIntoViewRequester(bring)) {
         Row(Modifier.width(InfoW).fillMaxHeight().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Mic, null, tint = C.Danger, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
@@ -376,16 +391,17 @@ private fun LiveRow(m: Metrics, widthDp: Float, peaks: List<Float>, recordFrom: 
                 val h = size.height
                 val mid = h / 2f
                 val x0 = recordFrom * m.ppsPx
-                val secPerPeak = 0.033f
+                peaks.version                                  // subscribe this draw to new samples
+                val secPerPeak = peaks.secPerPeak
                 val x1 = x0 + peaks.size * secPerPeak * m.ppsPx
                 drawRect(Color(0x29FF3B30), Offset(x0, 6.dp.toPx()), Size(max(0f, x1 - x0), h - 12.dp.toPx()))
                 val step = max(2.dp.toPx(), 2f)
                 var x = max(x0, m.hScroll.value - step)
-                while (peaks.isNotEmpty() && x < x1 && x < m.hScroll.value + m.viewportPx + step) {
+                while (peaks.size > 0 && x < x1 && x < m.hScroll.value + m.viewportPx + step) {
                     val i = (((x - x0) / m.ppsPx) / secPerPeak).toInt().coerceIn(0, peaks.size - 1)
                     val j = (((x - x0 + step) / m.ppsPx) / secPerPeak).toInt().coerceIn(i, peaks.size - 1)
                     var pk = 0f
-                    if (peaks.isNotEmpty()) for (k in i..j) if (peaks[k] > pk) pk = peaks[k]
+                    for (k in i..j) if (peaks[k] > pk) pk = peaks[k]
                     val bh = (min(1f, pk * 2.6f) * (h - 22.dp.toPx())).coerceAtLeast(1.5f)
                     drawRect(Color(0xFFFF3B30), Offset(x, mid - bh / 2f), Size(step * .68f, bh))
                     x += step
@@ -439,14 +455,23 @@ private fun TrackRow(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                     .clickable { if (t.kind != TrackKind.Beat) actions.onArm(t.id) },
             )
-            Box(
-                Modifier.size(32.dp).clip(CircleShape).background(Color(0xFF16161A)).clickable { actions.onMute(t.id) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (t.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, if (t.muted) "Unmute ${t.name}" else "Mute ${t.name}",
-                    tint = if (t.muted) C.Danger else Color(0xFFDDDDE2), modifier = Modifier.size(17.dp),
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(Color(0xFF16161A)).clickable { actions.onMute(t.id) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (t.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, if (t.muted) "Unmute ${t.name}" else "Mute ${t.name}",
+                        tint = if (t.muted) C.Danger else Color(0xFFDDDDE2), modifier = Modifier.size(17.dp),
+                    )
+                }
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(if (t.solo) StudioPurple else Color(0xFF16161A)).clickable { actions.onSolo(t.id) }
+                        .semantics { contentDescription = if (t.solo) "Unsolo ${t.name}" else "Solo ${t.name}" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("S", color = if (t.solo) Color.Black else Color(0xFFDDDDE2), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                }
             }
         }
         Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(m.hScroll)) {
@@ -502,10 +527,11 @@ private fun Lane(
                     val x0 = down.position.x
                     val slop = 26.dp.toPx()
                     val left = tr.offsetMs / 1000f * c.ppsPx
+                    val handleLeft = max(left, HandleInset.toPx())      // a clip starting before 0 keeps a reachable start handle on screen
                     val right = left + windowMs(tr) / 1000f * c.ppsPx
                     val clip = tr.audioFile != null && right > left
                     val canTrim = clip && !c.live && (c.cropMode || c.selectedId == tr.id)
-                    val dl = abs(x0 - left)
+                    val dl = abs(x0 - handleLeft)
                     val dr = abs(x0 - right)
                     val edge = when {
                         canTrim && dl <= slop && dl <= dr -> DragKind.CropStart
@@ -640,11 +666,12 @@ private fun Lane(
                 )
             }
             if (showHandles) {
-                Handle(Modifier.align(Alignment.CenterStart).offset(x = clipLeftDp - 7.dp))
+                val handleLeftDp = max(clipLeftDp.value, HandleInset.value).dp
+                Handle(Modifier.align(Alignment.CenterStart).offset(x = handleLeftDp - 7.dp))
                 Handle(Modifier.align(Alignment.CenterStart).offset(x = clipLeftDp + clipWidthDp - 5.dp))
                 if (d != null && d.kind != DragKind.Lift) {
                     val sec = if (d.kind == DragKind.CropStart) eff.offsetMs / 1000f else (eff.offsetMs + windowMs(eff)) / 1000f
-                    val at = if (d.kind == DragKind.CropStart) clipLeftDp else clipLeftDp + clipWidthDp
+                    val at = if (d.kind == DragKind.CropStart) handleLeftDp else clipLeftDp + clipWidthDp
                     Text(
                         "%d:%04.1f".format((sec / 60).toInt(), sec % 60), color = Color.White, fontSize = 10.sp,
                         modifier = Modifier.align(Alignment.TopStart).offset(x = at - 16.dp, y = 0.dp)

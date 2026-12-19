@@ -108,7 +108,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     val hasTracks = p.tracks.any { it.audioFile != null }
 
     // Live waveform while recording: the input level sampled about 30 times a second, drawn from where the take started.
-    val livePeaks = remember { mutableStateListOf<Float>() }
+    val livePeaks = remember { LivePeaks() }
     var recordFrom by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(eng.recording) {
         livePeaks.clear()
@@ -132,6 +132,13 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.toggleRecord(id) else vm.notify("Microphone permission is needed to record")
     }
+    val calibPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) vm.calibrateMic() else vm.notify("Microphone permission is needed to calibrate")
+    }
+    fun calibrate() {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.calibrateMic()
+        else calibPerm.launch(Manifest.permission.RECORD_AUDIO)
+    }
     fun record() {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.toggleRecord(id)
         else micPerm.launch(Manifest.permission.RECORD_AUDIO)
@@ -148,6 +155,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             }
         },
         onMute = { vm.toggleMute(id, it) },
+        onSolo = { vm.toggleSolo(id, it) },
         onDelete = { removeTrack = it },
         onTrackActions = { vm.selectTrack(it.id); trackMenu = it },
         onAddLayer = {
@@ -216,6 +224,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                         selectedId = ui.selectedTrackId, monitorOn = ui.monitorOn, recording = eng.recording, level = eng.inputLevel,
                         onMonitor = { vm.toggleMonitor() }, onSelect = { vm.selectTrack(it) },
                         onBeginEdit = { vm.beginClipEditHistory(id) }, onVolume = { tid, v -> vm.setVolumeLive(id, tid, v) },
+                        onPan = { tid, v -> vm.setPanLive(id, tid, v) }, onSolo = { vm.toggleSolo(id, it) },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                     )
                 }
@@ -312,7 +321,12 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     }
     ui.vocalBusy?.let { msg ->
         AlertDialog(onDismissRequest = {}, containerColor = C.Surface2, title = { Text(msg, color = C.Text) },
-            text = { LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent) }, confirmButton = {})
+            text = {
+                val prog = ui.vocalProgress
+                if (prog != null) LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth(), color = C.Accent)
+                else LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent)
+            },
+            confirmButton = { TextButton(onClick = { vm.cancelVocal() }) { Text("Cancel", color = C.Accent) } })
     }
     if (autoToolsOpen) {
         val target = voiceTrack()
@@ -372,7 +386,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
         onBpm = { vm.setBpm(id, it) }, onKey = { k, s -> vm.setKey(id, k, s) },
         onGrid = { gridOn = it; prefs.edit().putBoolean("studio_grid", it).apply() },
         onSnap = { snapOn = it; prefs.edit().putBoolean("studio_snap", it).apply() },
-        onMetronome = { vm.toggleMetronome() }, onCalibrate = { vm.calibrateMic() }, onResetCalibration = { vm.resetCalibration() },
+        onMetronome = { vm.toggleMetronome() }, onCalibrate = { calibrate() }, onResetCalibration = { vm.resetCalibration() },
         onSaved = onSaved, onResetAll = { vm.resetAllTracks(id) }, onDismiss = { settingsOpen = false },
     )
 }

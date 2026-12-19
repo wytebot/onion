@@ -67,11 +67,15 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dfox.onion.data.FxDef
+import com.dfox.onion.data.fxAmountTapered
+import com.dfox.onion.data.sliderToValue
+import com.dfox.onion.data.valueToSlider
 import com.dfox.onion.data.KEYS
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.SCALES
 import com.dfox.onion.data.Track
 import com.dfox.onion.ui.theme.OnionColors as C
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -86,9 +90,12 @@ private fun Modifier.panel(radius: Int = 14): Modifier =
 class MenuItemSpec(val label: String, val icon: ImageVector, val danger: Boolean = false, val pro: Boolean = false, val run: () -> Unit)
 
 /**
- * Clip actions, floating above (or below) the tapped clip. Items ignore taps for the first half second so the tap that
+ * Clip actions, floating above (or below) the tapped clip. Items ignore taps for the first 150 ms so the tap that
  * opened the menu can't trigger one by accident; tap anywhere else, or scroll, to dismiss.
  */
+/** The tap that opened the menu has already lifted (taps fire on pointer-up), so this only absorbs a double-tap. */
+private const val TAP_GUARD_MS = 150L
+
 @Composable
 fun ClipMenuOverlay(items: List<MenuItemSpec>, anchor: Rect, rootOrigin: Offset, showPro: Boolean, onDismiss: () -> Unit) {
     val openedAt = remember { System.currentTimeMillis() }
@@ -117,7 +124,7 @@ fun ClipMenuOverlay(items: List<MenuItemSpec>, anchor: Rect, rootOrigin: Offset,
                 if (i > 0) HorizontalDivider(color = Color(0xFF26262B))
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                        .clickable { if (System.currentTimeMillis() - openedAt >= 500) item.run() }
+                        .clickable { if (System.currentTimeMillis() - openedAt >= TAP_GUARD_MS) item.run() }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -208,6 +215,7 @@ fun studioSliderColors(accent: Color = StudioPurple) = SliderDefaults.colors(
 fun MixerCard(
     tracks: List<Track>, selectedId: String?, monitorOn: Boolean, recording: Boolean, level: Float,
     onMonitor: () -> Unit, onSelect: (String) -> Unit, onBeginEdit: () -> Unit, onVolume: (String, Float) -> Unit,
+    onPan: (String, Float) -> Unit, onSolo: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -222,7 +230,7 @@ fun MixerCard(
             Column(Modifier.weight(1f)) {
                 Text("Live monitor", color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Text(
-                    if (monitorOn || recording) "Input level" else "Turn on to hear your mic through headphones",
+                    if (monitorOn || recording) "Input level" else "Turn on to hear your mic through wired headphones",
                     color = C.Text3, fontSize = 11.sp,
                 )
             }
@@ -247,6 +255,11 @@ fun MixerCard(
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                     if (t.muted) Text("MUTED", color = C.Danger, fontSize = 9.sp, modifier = Modifier.padding(end = 8.dp))
+                    Text(
+                        "SOLO", color = if (t.solo) Color.Black else C.Text2, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(99.dp))
+                            .background(if (t.solo) StudioPurple else C.Surface3).clickable { onSolo(t.id) }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                     Text("${(t.volume * 100).roundToInt()}%", color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 Slider(
@@ -255,6 +268,20 @@ fun MixerCard(
                     onValueChangeFinished = { began = false },
                     valueRange = 0f..1.5f, colors = studioSliderColors(color), modifier = Modifier.height(30.dp),
                 )
+                var panBegan by remember(t.id) { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Pan", color = C.Text3, fontSize = 11.sp, modifier = Modifier.width(30.dp))
+                    Slider(
+                        value = t.pan,
+                        onValueChange = { v -> if (!panBegan) { onBeginEdit(); panBegan = true }; onPan(t.id, if (abs(v) < 0.04f) 0f else v) },   // snaps to centre
+                        onValueChangeFinished = { panBegan = false },
+                        valueRange = -1f..1f, colors = studioSliderColors(color), modifier = Modifier.weight(1f).height(26.dp),
+                    )
+                    Text(
+                        when { t.pan < -0.04f -> "L${(-t.pan * 100).roundToInt()}"; t.pan > 0.04f -> "R${(t.pan * 100).roundToInt()}"; else -> "C" },
+                        color = C.Text2, fontSize = 11.sp, modifier = Modifier.width(34.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    )
+                }
             }
         }
     }
@@ -315,7 +342,7 @@ fun EffectStrengthSheet(
                 Text("Strength", color = C.Text2, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Text(if (amount <= 0) "Off" else "$amount%", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
-            Slider(amount.toFloat(), { onAmount(it.roundToInt()) }, valueRange = 0f..100f, colors = studioSliderColors())
+            Slider(valueToSlider(amount, fxAmountTapered(def.key)), { onAmount(sliderToValue(it, fxAmountTapered(def.key))) }, valueRange = 0f..100f, colors = studioSliderColors())   // bent like a volume fader: a short move is already clearly audible
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onRemove, Modifier.weight(1f).heightIn(min = 46.dp), border = BorderStroke(1.dp, C.BorderStrong)) { Text("Remove", color = C.Text) }
                 OutlinedButton(onMore, Modifier.weight(1f).heightIn(min = 46.dp), border = BorderStroke(1.dp, C.BorderStrong)) { Text("All effects", color = C.Text) }
@@ -403,7 +430,7 @@ fun StudioSettingsSheet(
                 border = BorderStroke(1.dp, C.BorderStrong), shape = RoundedCornerShape(12.dp),
             ) { Text(if (calibrating) "Listening…" else "Calibrate mic timing", color = C.Text) }
             if (latencyMs != null) TextButton(onResetCalibration) { Text("Back to automatic", color = C.Text2) }
-            Text("Calibration plays six clicks through the speaker and measures the round trip. Unplug headphones first.", color = C.Text3, fontSize = 12.sp)
+            Text("Calibration plays six clicks through the speaker and measures the round trip. Disconnect wired and Bluetooth headphones first.", color = C.Text3, fontSize = 12.sp)
 
             Group("Project")
             OutlinedButton(
