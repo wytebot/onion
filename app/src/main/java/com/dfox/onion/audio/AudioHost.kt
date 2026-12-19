@@ -32,6 +32,9 @@ object AudioHost {
 
     @Volatile var nativeOk = false
         private set
+    /** Output rate of the native engine. Offline renders use it so their WAV mapping matches live playback. */
+    @Volatile var outputRate = 0
+        private set
     @Volatile private var outputSuspended = false
     private val ready = CompletableDeferred<Unit>()
     private var started = false
@@ -45,6 +48,7 @@ object AudioHost {
                 val native = OboeAudioEngine.create()
                 withContext(Dispatchers.Main.immediate) { engine.install(native ?: StubAudioEngine()) }
                 nativeOk = native != null
+                outputRate = native?.sampleRate() ?: outputRate
             } finally {
                 ready.complete(Unit)
             }
@@ -65,7 +69,13 @@ object AudioHost {
         ready.await()
     }
 
-    /** Brings the native output back if it was released. Call before any render. */
+    /** Rate for offline renders: the live output rate once known, otherwise 48 kHz. */
+    suspend fun offlineRate(): Int {
+        awaitReady()
+        return outputRate.takeIf { it > 0 } ?: 48000
+    }
+
+    /** Brings the native output back if it was released. */
     suspend fun ensureOutput() {
         awaitReady()
         outputLock.withLock {
@@ -73,6 +83,7 @@ object AudioHost {
             val native = withContext(Dispatchers.IO) { OboeAudioEngine.create() }
             withContext(Dispatchers.Main.immediate) { engine.install(native ?: StubAudioEngine()) }   // reloads the last project too
             nativeOk = native != null
+            outputRate = native?.sampleRate() ?: outputRate
             outputSuspended = false
         }
     }

@@ -1,7 +1,10 @@
 #include "wav.h"
+#include "filter.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -17,77 +20,139 @@ inline int16_t toI16(float v) {
     v = std::max(-1.f, std::min(1.f, v));
     return (int16_t)std::lrintf(v * 32767.f);
 }
+// Resampler settings. The filter cutoff sits at 0.94 of the lower Nyquist, so the stopband starts close to the new
+// Nyquist. Half-width 24 gives 48 taps, and the Blackman window puts the stopband near -74 dB.
+constexpr int kHalf = 24;
+constexpr int kPhases = 512;
+constexpr int kChunkFrames = 4096;
+
+// TPDF dither: two uniform values in [-0.5, 0.5) LSB summed before rounding, so the quantisation error does not track
+// the signal. The seed is fixed, so one source always converts to the same bytes, which the cache depends on.
+struct Dither {
+    uint32_t state = 0x9E3779B9u;
+    float uniform() {
+        state = state * 1664525u + 1013904223u;
+        return (float)(state >> 8) * (1.f / 16777216.f) - 0.5f;
+    }
+    int16_t toI16(float v) {
+        const float s = v * 32767.f + uniform() + uniform();
+        return (int16_t)std::lrintf(std::max(-32768.f, std::min(32767.f, s)));
+    }
+};
+
+// Receives interleaved PCM16 blocks; `values` counts int16 values, not frames.
+using PcmSink = std::function<bool(const int16_t* samples, size_t values)>;
+
 }  // namespace
 
-bool readWav(const std::string& path, int targetRate, Pcm& out) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long fileSize = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t hdr[12];
-    if (fread(hdr, 1, 12, f) != 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) { fclose(f); return false; }
-
-    int tag = 0, ch = 0, rate = 0, bits = 0;
-    bool haveFmt = false, haveData = false;
-    std::vector<uint8_t> data;
-    uint8_t ck[8];
-    while (fread(ck, 1, 8, f) == 8) {
-        uint32_t sz = rd32(ck + 4);
-        if (memcmp(ck, "fmt ", 4) == 0) {
-            if (sz < 16 || sz > 4096) break;
-            std::vector<uint8_t> b(sz);
-            if (fread(b.data(), 1, sz, f) != sz) break;
-            tag = rd16(b.data()); ch = rd16(b.data() + 2); rate = (int)rd32(b.data() + 4); bits = rd16(b.data() + 14);
-            if (tag == 0xFFFE && sz >= 26) tag = rd16(b.data() + 24);  // WAVE_FORMAT_EXTENSIBLE sub-format
-            haveFmt = true;
-            if (sz & 1) fseek(f, 1, SEEK_CUR);
-        } else if (memcmp(ck, "data", 4) == 0) {
-            long remaining = fileSize - ftell(f);
-            size_t n = (sz == 0 || (long)sz > remaining) ? (size_t)std::max(0L, remaining) : sz;
-            data.resize(n);
-            if (n && fread(data.data(), 1, n, f) != n) { fclose(f); return false; }
-            haveData = true;
-            break;
-        } else {
-            fseek(f, (long)sz + (sz & 1), SEEK_CUR);
-        }
-    }
-    fclose(f);
-    if (!haveFmt || !haveData || ch < 1 || rate <= 0 || targetRate <= 0) return false;
-    const bool isFloat = (tag == 3 && bits == 32);
-    const bool isPcm = (tag == 1 && (bits == 16 || bits == 24 || bits == 32));
+// Streams a WAV through the converter. Source frames are read in chunks, so memory is bounded by the filter window,
+// not by the file length. Sets outChannels and outFrames before the first sink call. Returns false if the file can't
+// be read or the sink refuses a block.
+bool convertWav(const std::string& path, int targetRate, int& outChannels, int64_t& outFrames, const PcmSink& sink) {
+    WavInfo wi;
+    if (targetRate <= 0 || !probeWav(path, wi)) return false;
+    const bool isFloat = wi.tag == 3 && wi.bits == 32;
+    const bool isPcm = wi.tag == 1 && (wi.bits == 16 || wi.bits == 24 || wi.bits == 32);
     if (!isFloat && !isPcm) return false;
 
-    const int bps = bits / 8;
-    const int64_t srcFrames = (int64_t)(data.size() / ((size_t)bps * ch));
-    const int outCh = ch >= 2 ? 2 : 1;
-    if (srcFrames == 0) { out.samples.clear(); out.channels = outCh; out.frames = 0; return true; }
+    const int ch = wi.channels, bps = wi.bits / 8, outCh = ch >= 2 ? 2 : 1;
+    const int64_t srcFrames = wi.dataBytes / ((int64_t)bps * ch);
+    const bool passthrough = wi.rate == targetRate;                 // same rate: no filtering at all
+    const bool exact16 = passthrough && isPcm && wi.bits == 16;     // PCM16 at the target rate: copy the samples
+    const int64_t dstFrames = passthrough ? srcFrames : (int64_t)((double)srcFrames * targetRate / wi.rate);
+    outChannels = outCh;
+    outFrames = dstFrames;
+    if (srcFrames == 0) return true;
 
-    auto sampleAt = [&](int64_t frame, int c) -> float {
-        const uint8_t* p = data.data() + ((size_t)frame * ch + c) * bps;
+    std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(path.c_str(), "rb"), &fclose);
+    if (!f || fseek(f.get(), (long)wi.dataOffset, SEEK_SET) != 0) return false;
+
+    auto sampleAt = [&](const uint8_t* p) -> float {
         if (isFloat) { float v; memcpy(&v, p, 4); return v; }
-        if (bits == 16) return (int16_t)rd16(p) / 32768.f;
-        if (bits == 24) { int32_t v = (int32_t)((uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24) >> 8; return v / 8388608.f; }
+        if (wi.bits == 16) return (int16_t)rd16(p) / 32768.f;
+        if (wi.bits == 24) { int32_t v = (int32_t)((uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24) >> 8; return v / 8388608.f; }
         return (int32_t)rd32(p) / 2147483648.f;
     };
 
-    const int64_t dstFrames = (rate == targetRate) ? srcFrames : (int64_t)((double)srcFrames * targetRate / rate);
-    out.channels = outCh;
-    out.frames = dstFrames;
-    out.samples.assign((size_t)dstFrames * outCh, 0);
-    const double step = (double)rate / targetRate;
-    for (int64_t i = 0; i < dstFrames; i++) {
-        double pos = i * step;
-        int64_t i0 = (int64_t)pos;
-        if (i0 >= srcFrames) i0 = srcFrames - 1;
-        int64_t i1 = std::min(i0 + 1, srcFrames - 1);
-        float fr = (float)(pos - (double)i0);
-        for (int c = 0; c < outCh; c++) {
-            float a = sampleAt(i0, c), b = sampleAt(i1, c);
-            out.samples[(size_t)i * outCh + c] = toI16(a + (b - a) * fr);
+    // Source frames, kept as floats only over the filter window: buf holds frames [bufStart, bufEnd()).
+    std::vector<uint8_t> raw((size_t)kChunkFrames * ch * bps);
+    std::vector<float> buf;
+    int64_t bufStart = 0, loaded = 0;
+    auto bufEnd = [&]() { return bufStart + (int64_t)(buf.size() / outCh); };
+    auto readChunk = [&]() -> bool {
+        const int64_t n = std::min<int64_t>(kChunkFrames, srcFrames - loaded);
+        if (n <= 0) return false;
+        const size_t bytes = (size_t)n * ch * bps;
+        if (fread(raw.data(), 1, bytes, f.get()) != bytes) return false;
+        for (int64_t i = 0; i < n; ++i)
+            for (int c = 0; c < outCh; ++c) buf.push_back(sampleAt(raw.data() + ((size_t)i * ch + c) * bps));
+        loaded += n;
+        return true;
+    };
+    bool ioOk = true;
+    auto ensureUntil = [&](int64_t k) { while (ioOk && bufEnd() <= k) if (!readChunk()) ioOk = false; };
+    auto trimBefore = [&](int64_t keep) {
+        const int64_t drop = keep - bufStart;
+        if (drop >= kChunkFrames) {
+            buf.erase(buf.begin(), buf.begin() + (std::ptrdiff_t)(drop * outCh));
+            bufStart = keep;
         }
+    };
+
+    const int taps = 2 * kHalf;
+    const std::vector<float> table = passthrough ? std::vector<float>()
+        : dsp::sincTable(0.47 * std::min(1.0, (double)targetRate / wi.rate), kHalf, kPhases);
+    const double step = (double)wi.rate / targetRate;
+    std::vector<float> win((size_t)taps * outCh);
+    Dither dither;
+    std::vector<int16_t> block;
+    const size_t blockValues = (size_t)kChunkFrames * outCh;
+    bool sinkOk = true;
+    auto flush = [&]() { if (!block.empty()) { sinkOk = sink(block.data(), block.size()) && sinkOk; block.clear(); } };
+    auto emit = [&](float v) { block.push_back(exact16 ? (int16_t)std::lrintf(v * 32768.f) : dither.toI16(v)); };
+
+    for (int64_t i = 0; i < dstFrames && ioOk && sinkOk; ++i) {
+        if (passthrough) {
+            ensureUntil(i);
+            trimBefore(i);
+            for (int c = 0; c < outCh; ++c) emit(buf[(size_t)(i - bufStart) * outCh + c]);
+        } else {
+            const double pos = (double)i * step;
+            int64_t c0 = (int64_t)std::floor(pos);
+            int p = (int)std::lround((pos - (double)c0) * kPhases);
+            if (p == kPhases) { p = 0; ++c0; }
+            const int64_t lo = c0 - kHalf + 1, hi = c0 + kHalf;   // the taps reach frames lo .. hi
+            ensureUntil(std::min<int64_t>(hi, srcFrames - 1));
+            trimBefore(std::max<int64_t>(0, lo));
+            for (int j = 0; j < taps; ++j) {
+                const int64_t k = std::max<int64_t>(0, std::min<int64_t>(srcFrames - 1, lo + j));   // edges repeat
+                for (int c = 0; c < outCh; ++c) win[(size_t)j * outCh + c] = buf[(size_t)(k - bufStart) * outCh + c];
+            }
+            const float* t = &table[(size_t)p * taps];
+            for (int c = 0; c < outCh; ++c) {
+                float acc = 0.f;
+                for (int j = 0; j < taps; ++j) acc += t[j] * win[(size_t)j * outCh + c];
+                emit(acc);
+            }
+        }
+        if (block.size() >= blockValues) flush();
     }
+    flush();
+    return ioOk && sinkOk;
+}
+
+bool readWav(const std::string& path, int targetRate, Pcm& out) {
+    int ch = 0;
+    int64_t frames = 0;
+    std::vector<int16_t> samples;
+    const bool ok = convertWav(path, targetRate, ch, frames, [&](const int16_t* s, size_t n) {
+        samples.insert(samples.end(), s, s + n);
+        return true;
+    });
+    if (!ok) return false;
+    out.samples = std::move(samples);
+    out.channels = ch;
+    out.frames = frames;
     return true;
 }
 
@@ -170,14 +235,21 @@ bool mapWavPcm16(const std::string& path, int targetRate, MappedPcm& out) {
     std::string use = path;
     const bool direct = wi.tag == 1 && wi.bits == 16 && wi.rate == targetRate && (wi.channels == 1 || wi.channels == 2) && (wi.dataOffset % 2 == 0);
     if (!direct) {
-        use = path + ".r" + std::to_string(targetRate) + ".cache.wav";
+        // "v2": the converter changed (windowed sinc, dither). The new name keeps old caches from being reused.
+        use = path + ".r" + std::to_string(targetRate) + ".v2.cache.wav";
         struct stat a, b;
         const bool fresh = stat(use.c_str(), &b) == 0 && stat(path.c_str(), &a) == 0 && b.st_mtime >= a.st_mtime;
         if (!fresh) {
-            Pcm pcm;                                   // transient: freed as soon as the cache file is written
-            if (!readWav(path, targetRate, pcm)) return false;
+            // Streams straight into the cache file, so a long import never holds the whole converted audio in RAM.
             const std::string tmp = use + ".tmp";
-            if (!writePcm16Wav(tmp, targetRate, pcm.channels, pcm.samples.data(), pcm.frames)) { remove(tmp.c_str()); return false; }
+            WavWriter w;
+            const int outCh = wi.channels >= 2 ? 2 : 1;
+            int chOut = 0;
+            int64_t frames = 0;
+            const bool ok = w.open(tmp, targetRate, outCh) &&
+                convertWav(path, targetRate, chOut, frames, [&](const int16_t* s, size_t n) { return w.writeInt16(s, n); });
+            const int64_t written = w.close();
+            if (!ok || written != frames) { remove(tmp.c_str()); return false; }
             if (rename(tmp.c_str(), use.c_str()) != 0) { remove(tmp.c_str()); return false; }
         }
         if (!probeWav(use, wi)) return false;
@@ -207,6 +279,13 @@ bool WavWriter::open(const std::string& path, int rate, int channels) {
     wr16(h + 32, (uint16_t)(channels * 2)); wr16(h + 34, 16);
     memcpy(h + 36, "data", 4);
     return fwrite(h, 1, 44, f_) == 44;
+}
+
+bool WavWriter::writeInt16(const int16_t* s, size_t n) {
+    if (!f_) return false;
+    bool ok = fwrite(s, 2, n, f_) == n;
+    frames_ += (int64_t)(n / channels_);
+    return ok;
 }
 
 bool WavWriter::writeFloat(const float* s, size_t n) {

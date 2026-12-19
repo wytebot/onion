@@ -30,15 +30,33 @@ object NativeBridge {
     external fun nSetMonitor(h: Long, on: Boolean)
     /** Milliseconds to trim from the head of each take; negative = automatic estimate. */
     external fun nSetLatencyMs(h: Long, ms: Float)
+    external fun nSetRouteLatencyMs(h: Long, ms: Float)
+    external fun nLastTrimMs(h: Long): Float
+    external fun nInputLost(h: Long): Boolean
     /** Blocking ~2.5 s: plays 6 clicks and measures output+input delay in ms, or -1 if it couldn't hear them. Call off the main thread. */
     external fun nCalibrate(h: Long): Float
     external fun nSetFx(h: Long, trackId: String, key: String, enabled: Boolean, amount: Float, mix: Float, preset: String)
-    /** Offline vocal tool, blocking. op: 0 polish(a=clean,b=power,c=width) 1 autotune(a=strength,b=retune ms) 2 harmony(i1=degrees,i2=octaves,fixed,a=semitones) 3 pitch shift(a=semitones) 4 speed+pitch(a=rate) 5 adaptive noise reduction(a=strength) 6 spectral denoise(a=strength) 7 de-clip 8 plosive+breath repair(a=amount) 9 phone-mic correction(a=amount) 10 level rider(a=amount) 11 Auto Clean chain(a=denoise,b=phone,c=loudness). */
+    /** Offline vocal tool, blocking. op: 0 polish(a=clean,b=power,c=width) 1 autotune(a=strength,b=retune ms) 2 harmony(i1=degrees,i2=octaves,fixed,a=semitones) 3 pitch shift(a=semitones) 4 speed+pitch(a=rate) 5 adaptive noise reduction(a=strength) 6 spectral denoise(a=strength) 7 de-clip 8 plosive+breath repair(a=amount) 9 phone-mic correction(a=amount) 10 level rider(a=amount) 11 Auto Clean chain(a=denoise,b=phone,c=loudness) 12 Repair Take, de-clip then plosive+breath in one float pass(a=amount) 13 Auto Clean + key-aware tuning in one float pass(a,b,c as 11; key,scale; i1=tune strength 0..100, i2=retune ms). */
     external fun nVocal(src: String, dst: String, op: Int, key: String, scale: String, a: Float, b: Float, c: Float, i1: Int, i2: Int, fixed: Boolean): Boolean
-    /** Blocking offline render of every loaded track to a stereo 16-bit WAV. Returns seconds, or -1. Call off the main thread. */
-    external fun nExportMix(h: Long, path: String): Float
-    /** Blocking offline render of one track alone (full mix length) to a stereo 16-bit WAV. Returns seconds, or -1. Call off the main thread. */
-    external fun nExportStem(h: Long, trackId: String, path: String): Float
+    /** Cancel (true) or re-arm (false) the running [nVocal]. Re-arm before starting a job; the stages that can poll (denoise, Auto Clean) abort within ~50 ms and nothing is written. */
+    external fun nVocalCancel(on: Boolean)
+    /** 0..1 progress of the running [nVocal], or -1 when its stage can't report (shown as an indeterminate bar). */
+    external fun nVocalProgress(): Float
+    /** Output sample rate of an open live engine. */
+    external fun nSampleRate(h: Long): Int
+
+    /** Offline render context: its own tracks and FX, no audio streams. Independent of the live engine (see offline.h). */
+    external fun nOfflineCreate(rate: Int): Long
+    external fun nOfflineSetTempo(h: Long, bpm: Int)
+    external fun nOfflineDestroy(h: Long)
+    external fun nOfflineSetTrack(h: Long, id: String, path: String, vol: Float, pan: Float, mute: Boolean, solo: Boolean, offsetMs: Int): Boolean
+    external fun nOfflineSetClipEdit(h: Long, id: String, trimStartMs: Int, trimEndMs: Int, fadeInMs: Int, fadeOutMs: Int)
+    external fun nOfflineSetAutomation(h: Long, id: String, enabled: Boolean, start: Float, end: Float)
+    external fun nOfflineSetFx(h: Long, id: String, key: String, enabled: Boolean, amount: Float, mix: Float, preset: String)
+    /** Blocking: renders the whole mix to a stereo 16-bit WAV. Returns seconds, or -1. Call off the main thread. */
+    external fun nOfflineRenderMix(h: Long, path: String): Float
+    /** Blocking: renders one track alone (full mix length). Returns seconds, or -1. Call off the main thread. */
+    external fun nOfflineRenderStem(h: Long, trackId: String, path: String): Float
 
     /** True when this build of libonion_audio.so contains an MP3 encoder (LAME). */
     external fun nMp3Available(): Boolean

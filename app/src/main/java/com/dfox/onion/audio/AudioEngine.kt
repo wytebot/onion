@@ -10,6 +10,8 @@ data class EngineState(
     /** Live input level 0..1 while recording (drives the meter). */
     val inputLevel: Float = 0f,
     val engineName: String = "",
+    /** The microphone stream dropped mid-take (unplug, call). The take is already finalised natively; call stopRecording() to collect it. */
+    val inputLost: Boolean = false,
 )
 
 data class RecordedTake(val file: String?, val durationSec: Float)
@@ -37,9 +39,7 @@ interface AudioEngine {
     suspend fun calibrate(): Float?
     /** Trims this many ms from the head of new takes; null = automatic estimate. */
     fun setLatencyMs(ms: Float?)
-    /** Renders the loaded project's tracks (with volume, pan, mute, solo, offsets) to a stereo WAV. Returns its length in seconds, or null. */
-    suspend fun exportMix(out: java.io.File): Float?
-    /** Renders one track alone, padded to the full mix length, so stems line up with the mix. Returns its length in seconds, or null. */
-    suspend fun exportStem(trackId: String, out: java.io.File): Float?
+    /** Extra delay (ms) the active output route adds that no stream timestamp can see, e.g. a Bluetooth codec. 0 for wired or speaker. */
+    fun setRouteLatencyMs(ms: Float)
     fun release()
 }

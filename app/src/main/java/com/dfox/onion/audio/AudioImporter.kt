@@ -13,8 +13,19 @@ import java.nio.ByteOrder
 
 /** Decodes any audio the phone can play (mp3, m4a, ogg, wav, flac…) into a 16-bit PCM WAV the native engine can load. */
 object AudioImporter {
+    /**
+     * Float to 16-bit with TPDF dither: two uniform values in (-0.5, 0.5) LSB are summed before rounding, so the
+     * quantisation error does not track the signal. Plain truncation adds distortion that is audible on quiet tails.
+     */
+    private fun toPcm16(v: Float, rnd: java.util.Random): Int {
+        val s = v.coerceIn(-1f, 1f) * 32767f + (rnd.nextFloat() - 0.5f) + (rnd.nextFloat() - 0.5f)
+        return Math.round(s).coerceIn(-32768, 32767)
+    }
+
     /** Returns the duration in seconds. Blocking: call from a background thread. Throws if the file isn't audio. */
     fun toWav(ctx: Context, uri: Uri, dest: File): Float {
+        // Fixed seed: the same source always imports to the same bytes.
+        val rnd = java.util.Random(0x5EEDL)
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -71,7 +82,7 @@ object AudioImporter {
                                         var p = 0
                                         for (fr in 0 until nFrames) for (ch in 0 until inCh) {
                                             val v = fb.get()
-                                            if (ch < outCh) { val s = (v.coerceIn(-1f, 1f) * 32767f).toInt(); arr[p++] = s.toByte(); arr[p++] = (s shr 8).toByte() }
+                                            if (ch < outCh) { val s = toPcm16(v, rnd); arr[p++] = s.toByte(); arr[p++] = (s shr 8).toByte() }
                                         }
                                     } else {
                                         val sb = buf.order(ByteOrder.nativeOrder()).asShortBuffer()

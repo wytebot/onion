@@ -1,5 +1,6 @@
 #include "vocal.h"
 #include "wav.h"
+#include "filter.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -158,12 +159,31 @@ Track analyse(const std::vector<float>& mono, int sr) {
 }
 }  // namespace
 
+std::vector<float> antiAliasDecimate(const std::vector<float>& data, int start, int n, int down) {
+    // Windowed-sinc low-pass at 0.9 of the decimated Nyquist, then one output per `down` input samples. A plain
+    // average lets a lot of energy above that Nyquist fold back into the pitch search.
+    const int half = 8 * down;
+    const std::vector<float> h = dsp::sincTable(0.45 / down, half, 1);
+    const long size = (long)data.size();
+    std::vector<float> x((size_t)n);
+    for (int i = 0; i < n; i++) {
+        const long centre = (long)start + (long)i * down;
+        double acc = 0.0;
+        for (int j = 0; j < 2 * half; j++) {
+            const long at = centre + (j - half + 1);
+            if (at >= 0 && at < size) acc += (double)h[(size_t)j] * data[(size_t)at];
+        }
+        x[(size_t)i] = (float)acc;
+    }
+    return x;
+}
+
 PitchResult estimatePitch(const std::vector<float>& data, int sr, int start, int size) {
     const int down = 4, frame = std::min(size, (int)data.size() - start), n = frame / down;
     if (n < 256) return {0, 0};
     const int minLag = std::max(2, sr / (1000 * down)), maxLag = std::min(sr / (65 * down), n / 2 - 2);
-    std::vector<float> x((size_t)n); double mean = 0;
-    for (int i = 0; i < n; i++) { float v = 0; int c = 0; for (int j = 0; j < down; j++) { const int at = start + i * down + j; if (at < (int)data.size()) { v += data[(size_t)at]; c++; } } x[(size_t)i] = c ? v / c : 0; mean += x[(size_t)i]; }
+    std::vector<float> x = antiAliasDecimate(data, start, n, down); double mean = 0;
+    for (float v : x) mean += v;
     mean /= n; double energy = 0; for (int i = 0; i < n; i++) { x[(size_t)i] -= (float)mean; energy += (double)x[(size_t)i] * x[(size_t)i]; }
     if (energy / n < 0.000012) return {0, 0};
     std::vector<float> cmnd((size_t)maxLag + 1, 1.f); double running = 0;
@@ -202,6 +222,12 @@ Chan autoTune(const Chan& channels, int sr, const std::string& key, const std::s
     { double y = 0; for (size_t i = m; i-- > 0;) { if (!valid[i]) { y = 0; continue; } y = (i < m - 1 && valid[i + 1]) ? y + (corr[i] - y) * alpha : corr[i]; bwd[i] = (float)y; } }
     for (size_t i = 0; i < m; i++) if (valid[i]) target[i] = t.stable[i] * std::pow(2.f, ((fwd[i] + bwd[i]) / 2) / 1200.f);
     return psolaTune(channels, sr, t.stable, target, t.conf, t.hop, false);
+}
+
+Chan autoCleanTuned(const Chan& in, int sr, float denoise, float phone, float loud, const std::string& key, const std::string& scale, float tuneStrength, float retuneMs) {
+    Chan cleaned; { VocalProgressWindow w(0.f, 0.8f); cleaned = autoCleanChain(in, sr, denoise, phone, loud); }
+    vocalCheckCancel(); vocalReportProgress(0.8f);
+    return autoTune(cleaned, sr, key, scale, tuneStrength, retuneMs);
 }
 
 static std::vector<float> alignToRef(const std::vector<float>& ref, const std::vector<float>& sig, int sr) {
@@ -248,7 +274,10 @@ static std::vector<float> shiftOne(const std::vector<float>& input, float semito
 Chan resampleRate(const Chan& in, double rate) {
     // Plays the audio `rate` times faster (pitch and speed together, like Web Audio playbackRate). Catmull-Rom interpolation.
     Chan out;
-    for (auto& c : in) {
+    for (auto& c0 : in) {
+        // Speeding up drops samples, so low-pass first: content above the new Nyquist would fold back as aliases.
+        const std::vector<float> filtered = rate > 1.0 ? dsp::lowpassSame(c0, 0.47 / rate, 16 * (int)std::ceil(rate)) : std::vector<float>();
+        const std::vector<float>& c = rate > 1.0 ? filtered : c0;
         const size_t n = c.size(); const size_t m = (size_t)std::max(1.0, std::floor((double)n / rate)); std::vector<float> o(m);
         for (size_t i = 0; i < m; i++) {
             const double pos = (double)i * rate; const long i1 = (long)std::floor(pos); const double f = pos - (double)i1;

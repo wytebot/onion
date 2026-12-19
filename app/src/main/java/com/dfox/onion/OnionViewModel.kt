@@ -7,6 +7,7 @@ import com.dfox.onion.account.AuthRepo
 import android.app.Activity
 import com.dfox.onion.audio.AacEncoder
 import com.dfox.onion.audio.AudioHost
+import com.dfox.onion.audio.OfflineRenderer
 import com.dfox.onion.audio.Mp3Encoder
 import com.dfox.onion.export.*
 import com.dfox.onion.recovery.CrashGuard
@@ -25,6 +26,7 @@ import android.os.Handler
 import android.os.Looper
 import com.dfox.onion.audio.Headphones
 import com.dfox.onion.audio.NativeBridge
+import com.dfox.onion.audio.StudioAudioSession
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -69,6 +71,8 @@ data class UiState(
     val billingHistoryAvailable: Boolean = false,
     /** Progress text while a vocal job (polish, choir) runs, else null. */
     val vocalBusy: String? = null,
+    /** 0..1 while the running vocal job can report it; null = indeterminate. */
+    val vocalProgress: Float? = null,
     /** Rendered preview: the offline render is being made, or it is playing. */
     val previewRendering: Boolean = false,
     val previewPlaying: Boolean = false,
@@ -78,12 +82,22 @@ data class UiState(
     val canRedo: Boolean = false,
 )
 
+/** Auto Clean's key-aware tuning step. Strength is on autoTune's 0..100 scale (native divides by 100). */
+private const val AUTO_CLEAN_TUNE_STRENGTH = 88
+private const val AUTO_CLEAN_RETUNE_MS = 18
+
+/** Outlives any ViewModel: the last unsaved edits are written from here when a ViewModel is cleared (see onCleared). */
+private val flushScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
 class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ProjectStore(app)
     /** Oboe opens on Dispatchers.IO; the proxy keeps startup from blocking the first screen. */
     val engine: SwitchingAudioEngine = AudioHost.engine
     private var openId: String? = null
     private val saveJobs = HashMap<String, Job>()
+    /** projectId -> version of the newest edit not yet confirmed written. onCleared saves exactly these, not every project. */
+    private val dirty = HashMap<String, Long>()
+    private var dirtyCounter = 0L
     private val undoStacks = HashMap<String, ArrayDeque<Project>>()
     private val redoStacks = HashMap<String, ArrayDeque<Project>>()
     val engineState: StateFlow<EngineState> = engine.state
@@ -94,14 +108,64 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("onion_prefs", Context.MODE_PRIVATE)
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val deviceCb = object : AudioDeviceCallback() {
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
-            // Unplugged mid-take: stop feeding the mic into the speaker straight away.
-            if (_ui.value.monitorOn && !Headphones.connected(audioManager)) {
-                _ui.update { it.copy(monitorOn = false) }
-                engine.setMonitor(false)
-                notify("Headphones disconnected — input monitoring turned off")
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = enforceMonitorRoute()
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = enforceMonitorRoute()
+
+        /** Monitoring must stay on a wired/USB route: unplugging, or Bluetooth taking over, turns it off at once. */
+        private fun enforceMonitorRoute() {
+            if (!_ui.value.monitorOn) return
+            val why = Headphones.monitorBlockReason(audioManager) ?: return
+            _ui.update { it.copy(monitorOn = false) }
+            engine.setMonitor(false)
+            notify("Input monitoring turned off. " + why)
+        }
+    }
+
+    // ---------- audio focus, unplug and lost-microphone handling (item 9) ----------
+    private var recordingPid: String? = null
+    private var resumeAfterFocus = false
+    private val session = StudioAudioSession(app, object : StudioAudioSession.Listener {
+        override fun onFocusLost(transient: Boolean) {
+            if (interruptRecording("Another app took the audio")) return
+            if (engine.state.value.playing) {
+                resumeAfterFocus = transient      // set first: pausing makes the state collector run, and it must keep focus for a transient loss
+                engine.pause()                    // (a call or assistant: carry on when it ends; a permanent loss stays paused)
+                notify(if (transient) "Playback paused — another app is using the audio" else "Playback stopped — another app took the audio")
             }
         }
+        override fun onFocusGained() {
+            if (resumeAfterFocus && !engine.state.value.playing && !engine.state.value.recording) engine.play()
+            resumeAfterFocus = false
+        }
+        override fun onBecomingNoisy() {
+            resumeAfterFocus = false
+            if (interruptRecording("Headphones disconnected — recording stopped")) return
+            if (engine.state.value.playing) { engine.pause(); notify("Headphones disconnected — playback paused") }
+        }
+    })
+
+    /** Ends a take that focus loss or an unplug has made unusable. Returns true if a recording was running or starting. */
+    private fun interruptRecording(why: String): Boolean {
+        if (startingRecording) { cancelRecordStart = true; notify(why); return true }
+        if (!engine.state.value.recording) return false
+        stopAndCommitRecording(recordingPid ?: openId ?: return true, why)
+        return true
+    }
+
+    /** If playback never actually started (nothing to play, say), don't keep other apps' audio paused. */
+    private fun releaseFocusIfIdleSoon() {
+        viewModelScope.launch {
+            delay(1500)
+            val s = engine.state.value
+            if (!s.playing && !s.recording && !resumeAfterFocus && !startingRecording) session.release()
+        }
+    }
+
+    /** Takes focus before audio starts, so a call in progress refuses it without a blip of sound. */
+    private fun focusOrNotify(): Boolean {
+        if (session.acquire()) return true
+        notify("Can't start — another app (a call, for example) is using the audio")
+        return false
     }
 
     private val auth = AuthRepo(app)
@@ -114,6 +178,23 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             AudioHost.awaitReady()
             if (!AudioHost.nativeOk) notify("Native audio could not start on this device")
+        }
+        viewModelScope.launch {
+            // Hold focus while the studio plays or records; give it back when idle (unless waiting to resume after a call).
+            engine.state.map { it.playing || it.recording }.distinctUntilChanged().collect { active ->
+                if (active) {
+                    resumeAfterFocus = false
+                    if (!session.acquire()) {
+                        if (!interruptRecording("Another app is using the audio")) { engine.pause(); notify("Playback stopped — another app is using the audio") }
+                    }
+                } else if (!resumeAfterFocus) session.release()
+            }
+        }
+        viewModelScope.launch {
+            // The mic stream dropped (Bluetooth/USB unplug, call): the take is already finalised natively; collect and save it.
+            engine.state.collect { s ->
+                if (s.recording && s.inputLost) stopAndCommitRecording(recordingPid ?: openId ?: return@collect, "Microphone disconnected")
+            }
         }
         ExportHub.init(app)
         CrashGuard.install(app) { _ui.value.projects }
@@ -147,7 +228,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleHaptics() = _ui.update { it.copy(hapticsOn = !it.hapticsOn) }
     fun toggleMonitor() {
         val turnOn = !_ui.value.monitorOn
-        if (turnOn && !Headphones.connected(audioManager)) { notify("Plug in headphones first — monitoring through the speaker would feed back"); return }
+        if (turnOn) Headphones.monitorBlockReason(audioManager)?.let { notify(it); return }
         _ui.update { it.copy(monitorOn = turnOn) }
         engine.setMonitor(turnOn)
     }
@@ -157,7 +238,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val s = _ui.value
         if (s.calibrating) return
         if (engine.state.value.recording || engine.state.value.playing) { notify("Stop playback first"); return }
-        if (Headphones.connected(audioManager)) { notify("Unplug headphones — the phone's mic has to hear its own speaker"); return }
+        if (Headphones.connected(audioManager)) { notify("Disconnect headphones (wired or Bluetooth) — the phone's mic has to hear its own speaker"); return }
         _ui.update { it.copy(calibrating = true) }
         viewModelScope.launch {
             val ms = engine.calibrate()
@@ -203,7 +284,13 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         if (updated.id == openId) engine.update(updated)
         // Debounced: a slider drag fires dozens of edits a second; write the latest one shortly after it settles.
         saveJobs[updated.id]?.cancel()
-        saveJobs[updated.id] = viewModelScope.launch { delay(250); store.save(project(updated.id) ?: updated) }
+        val version = ++dirtyCounter
+        dirty[updated.id] = version
+        saveJobs[updated.id] = viewModelScope.launch {
+            delay(250)
+            store.save(project(updated.id) ?: updated)
+            if (dirty[updated.id] == version) dirty.remove(updated.id)   // a newer edit during the write keeps its own mark
+        }
     }
     /** Edits a project in place (see [commit] for [touch]). */
     private fun edit(id: String, touch: Boolean = false, f: (Project) -> Project) { project(id)?.let { commit(f(it), touch) } }
@@ -240,15 +327,46 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun duplicate(id: String) = project(id)?.let { commit(it.copy(id = uid(), name = "${it.name} copy", finished = false, mixFile = null)) }
     fun delete(id: String) {
         saveJobs.remove(id)?.cancel()
-        if (openId == id) openId = null
+        dirty.remove(id)
+        undoStacks.remove(id); redoStacks.remove(id)
+        // Queued exports of this project would only fail later ("no longer on the device"); a render already running can't be stopped.
+        ExportHub.jobs.value.filter { it.projectId == id && it.state == com.dfox.onion.export.JobState.Queued }.forEach { ExportHub.cancelQueued(it.id) }
+        if (openId == id) {
+            openId = null
+            resumeAfterFocus = false
+            if (_ui.value.previewPlaying) stopPreview()
+            // Playback stops now. A take in progress is finalised and discarded (commitTake drops takes for a project that is gone).
+            if (startingRecording) cancelRecordStart = true
+            else if (engine.state.value.recording) stopAndCommitRecording(id, null)
+            else engine.stop()
+            _ui.update { it.copy(selectedTrackId = null, armedTrackId = null) }
+        }
         _ui.update { s -> s.copy(projects = s.projects.filterNot { it.id == id }) }
-        viewModelScope.launch { store.delete(id) }
+        viewModelScope.launch {
+            // Wait (bounded) for a recording to finish writing so its file isn't recreated inside the folder being deleted.
+            var waited = 0
+            while ((startingRecording || stoppingRecording || engine.state.value.recording) && waited < 60) { delay(50); waited++ }
+            store.delete(id)
+        }
     }
     fun setFinished(id: String, v: Boolean) = edit(id) { it.copy(finished = v) }
     fun setBpm(id: String, bpm: Int) = edit(id) { it.copy(bpm = bpm.coerceIn(40, 240)) }
     fun setKey(id: String, key: String, scale: String) = edit(id) { it.copy(musicalKey = key, scale = scale) }
     fun setLyrics(id: String, text: String) = edit(id) { it.copy(lyrics = text) }
-    fun openProject(id: String) { openId = id; refreshHistoryState(id); project(id)?.let { engine.load(it) }; _ui.update { it.copy(selectedTrackId = it.selectedTrackId.takeIf { sel -> project(id)?.tracks?.any { t -> t.id == sel } == true }) } }
+    fun openProject(id: String) { openId = id; refreshHistoryState(id); project(id)?.let { engine.load(it) }; collectOrphanAudio(id); _ui.update { it.copy(selectedTrackId = it.selectedTrackId.takeIf { sel -> project(id)?.tracks?.any { t -> t.id == sel } == true }) } }
+
+    /**
+     * Deletes audio in the project's folder that neither the project nor its undo/redo history uses (replaced takes, undone polish
+     * results, cancelled jobs, stale bake/resample caches). Skipped while recording or processing; recent files are always kept.
+     */
+    private fun collectOrphanAudio(pid: String) {
+        viewModelScope.launch {
+            delay(3000)   // let the studio open first
+            if (openId != pid || engine.state.value.recording || startingRecording || stoppingRecording || _ui.value.vocalBusy != null) return@launch
+            val history = listOfNotNull(project(pid)) + undoStacks[pid].orEmpty() + redoStacks[pid].orEmpty()
+            runCatching { store.collectOrphans(pid, history) }
+        }
+    }
 
     // ---------- tracks ----------
     private fun editTrack(pid: String, tid: String, f: (Track) -> Track) =
@@ -291,6 +409,11 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         commit(updated, touch = false, recordHistory = false)
     }
     fun setPan(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(pan = v.coerceIn(-1f, 1f)) }
+    /** Live pan slider updates share the snapshot created at the start of the gesture (see [beginClipEditHistory]). */
+    fun setPanLive(pid: String, tid: String, v: Float) {
+        val p = project(pid) ?: return
+        commit(p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(pan = v.coerceIn(-1f, 1f)) else it }), touch = false, recordHistory = false)
+    }
     fun toggleMute(pid: String, tid: String) = editTrack(pid, tid) { it.copy(muted = !it.muted) }
     fun toggleSolo(pid: String, tid: String) = editTrack(pid, tid) { it.copy(solo = !it.solo) }
     fun setOffset(pid: String, tid: String, ms: Int) = editTrack(pid, tid) { it.copy(offsetMs = ms.coerceIn(-2000, 2000)) }
@@ -311,7 +434,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val t = p.tracks.firstOrNull { it.id == sourceTid } ?: return@edit p
         p.copy(tracks = p.tracks + t.copy(id = uid(), name = "${t.name} copy", offsetMs = atMs.coerceIn(-2000, 600_000), createdAt = System.currentTimeMillis()))
     }
-    fun playFromStart() { engine.seek(0f); engine.play() }
+    fun playFromStart() { if (!focusOrNotify()) return; engine.seek(0f); engine.play(); releaseFocusIfIdleSoon() }
     /** Start one undoable gesture/edit session (used by continuous fade controls). */
     fun beginClipEditHistory(pid: String) {
         val current = project(pid) ?: return
@@ -446,30 +569,31 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleRecord(pid: String) {
         if (engine.state.value.recording) {
             // Finalising WAV flushes and joins the disk-writer thread. Never do that on the UI thread.
-            if (stoppingRecording) return
-            stoppingRecording = true
-            notify("Finishing recording…")
-            viewModelScope.launch {
-                val take = withContext(Dispatchers.IO) { engine.stopRecording() }
-                stoppingRecording = false
-                if (take.file == null) { notify("Nothing was recorded"); return@launch }
-                commitTake(pid, take)
-                notify("Recording saved")
-            }
+            stopAndCommitRecording(pid, null)
         } else {
             if (startingRecording || stoppingRecording) return
-            val hp = Headphones.connected(audioManager)
+            if (!focusOrNotify()) return
+            recordingPid = pid
+            // Monitoring needs a wired/USB route; Bluetooth is too slow to sing along to live.
+            val hp = Headphones.monitorSafe(audioManager)
             if (_ui.value.monitorOn && !hp) {
                 _ui.update { it.copy(monitorOn = false) }
-                notify("Input monitoring is off — no headphones detected")
+                notify(Headphones.monitorBlockReason(audioManager)?.let { "Input monitoring is off. $it" } ?: "Input monitoring is off")
             }
+            // Bluetooth output is heard late; the engine shifts the take by an estimate of that delay.
+            val btMs = Headphones.routeLatencyMs(audioManager)
+            engine.setRouteLatencyMs(btMs)
+            if (btMs > 0f)
+                notify("Bluetooth headphones delay the beat by about ${btMs.toInt()} ms. Onion shifts the take to match, but wired headphones keep it tighter")
+            else if (Headphones.bluetoothInUse(audioManager))
+                notify("Bluetooth is connected, so the beat may play late. Disconnect it or use wired headphones for a tight take")
             startingRecording = true
             cancelRecordStart = false
             viewModelScope.launch {
                 // Opening Android's input stream can block while the audio route is negotiated.
                 val started = withContext(Dispatchers.IO) { engine.startRecording(store.audioDir(pid), _ui.value.monitorOn && hp) }
                 startingRecording = false
-                if (!started) { cancelRecordStart = false; notify("Couldn't open the microphone") }
+                if (!started) { cancelRecordStart = false; if (!engine.state.value.playing) session.release(); notify("Couldn't open the microphone") }
                 else if (cancelRecordStart) {
                     cancelRecordStart = false
                     val take = withContext(Dispatchers.IO) { engine.stopRecording() }
@@ -479,9 +603,28 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    /**
+     * Finalising the WAV flushes and joins the disk-writer thread, so it runs on IO. [why] is set when something other
+     * than the Stop button ended the take (focus loss, unplug, lost microphone); the take is still saved.
+     */
+    private fun stopAndCommitRecording(pid: String, why: String?) {
+        if (stoppingRecording) return
+        stoppingRecording = true
+        resumeAfterFocus = false
+        notify(why ?: "Finishing recording…")
+        viewModelScope.launch {
+            val take = withContext(Dispatchers.IO) { engine.stopRecording() }
+            stoppingRecording = false
+            if (project(pid) == null) { take.file?.let { File(it).delete() }; return@launch }
+            if (take.file == null) { notify(if (why != null) "$why. Nothing was recorded" else "Nothing was recorded"); return@launch }
+            commitTake(pid, take)
+            notify(if (why != null) "$why. Your take was saved" else "Recording saved")
+        }
+    }
     /** A finished take goes onto the armed layer (empty, or re-recorded; Undo brings the old take back), otherwise onto a new vocal layer. */
     private fun commitTake(pid: String, take: com.dfox.onion.audio.RecordedTake) {
         val file = take.file ?: return
+        if (project(pid) == null) { File(file).delete(); return }   // the project was deleted while this take was being recorded
         val armed = _ui.value.armedTrackId
         val target = project(pid)?.tracks?.firstOrNull { it.id == armed && it.kind != TrackKind.Beat }
         if (target != null) {
@@ -494,10 +637,14 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
     /** Stop button / leaving the Studio: a running recording is finished and kept as a take, never silently dropped. */
     fun stopAll(pid: String) {
+        resumeAfterFocus = false
         if (startingRecording) { cancelRecordStart = true; return }
         if (engine.state.value.recording) toggleRecord(pid) else engine.stop()
     }
-    fun togglePlay() { if (engine.state.value.playing) engine.pause() else engine.play() }
+    fun togglePlay() {
+        if (engine.state.value.playing) { resumeAfterFocus = false; engine.pause() }
+        else if (focusOrNotify()) { engine.play(); releaseFocusIfIdleSoon() }
+    }
 
     // ---------- rendered preview ----------
     private val preview = RenderedPreview(File(app.cacheDir, "preview"))
@@ -513,10 +660,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun togglePreview(pid: String) {
         if (_ui.value.previewPlaying) { stopPreview(); return }
         if (_ui.value.previewRendering) return
-        if (engine.state.value.recording) { notify("Stop recording before previewing"); return }
         val p = project(pid) ?: return
         if (p.tracks.none { it.audioFile != null }) { notify("Nothing to preview yet — record or import a track first"); return }
-        engine.stop()
         _ui.update { it.copy(previewRendering = true) }
         viewModelScope.launch {
             val key = withContext(Dispatchers.IO) { renderKey(p) }
@@ -524,12 +669,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             var ready = preview.isCached(key)
             if (!ready) {
                 val part = preview.partFor(key)
-                // Same offline renderer as the export. The lock makes a preview wait behind a running export.
-                val sec = AudioHost.renderLock.withLock {
-                    AudioHost.ensureOutput()   // the native output may have been released while idle
-                    withContext(Dispatchers.Main.immediate) { engine.load(p) }   // syncs every track into the engine, as the export does
-                    engine.exportMix(part)
-                }
+                // Same offline renderer as the export, in its own context. Studio playback and recording are untouched.
+                val sec = AudioHost.renderLock.withLock { OfflineRenderer.renderMix(p, AudioHost.offlineRate(), part) }
                 ready = sec != null && withContext(Dispatchers.IO) { part.renameTo(file) }
                 if (!ready) part.delete()
             }
@@ -549,16 +690,18 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- export ----------
     /** Queues a mix export (WAV, MP3 or M4A). It renders in the background and survives leaving the app. */
-    fun exportMix(pid: String, format: String, destination: Uri? = null) = enqueueExport(pid, format, destination, stems = false)
+    fun exportMix(pid: String, format: String, destination: Uri? = null, publish: Boolean = false) = enqueueExport(pid, format, destination, stems = false, publish = publish)
 
     /** Queues a stems export: one file per audible track, zipped. Doesn't change the library mix. */
-    fun exportStems(pid: String, format: String, destination: Uri? = null) = enqueueExport(pid, format, destination, stems = true)
+    fun exportStems(pid: String, format: String, destination: Uri? = null, publish: Boolean = false) = enqueueExport(pid, format, destination, stems = true, publish = publish)
 
     /** Destination for a finished job: a document picked by the user, or the share sheet when null. */
     private val pendingSaveUri = HashMap<String, Uri>()
     private val pendingShare = HashSet<String>()
+    /** Jobs saved to Music or Downloads by the export service. The service does the copy (so it works with the app closed); this only reports the result. */
+    private val pendingPublishNotice = HashSet<String>()
 
-    private fun enqueueExport(pid: String, format: String, destination: Uri?, stems: Boolean) {
+    private fun enqueueExport(pid: String, format: String, destination: Uri?, stems: Boolean, publish: Boolean = false) {
         val p = project(pid) ?: return
         if (engine.state.value.recording) { notify("Stop recording before exporting"); return }
         if (p.tracks.none { it.audioFile != null }) { notify("Nothing to export yet — record or import a track first"); return }
@@ -581,13 +724,14 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             }
             // The background job reads the project from disk, so save the current state first.
             withContext(Dispatchers.IO) { store.save(p) }
+            val toStore = publish && destination == null && MediaStorePublisher.available
             val job = ExportJob(
                 id = uid(), projectId = pid, projectName = p.name,
                 format = when (format) { "wav" -> "wav"; "mp3" -> "mp3"; else -> "m4a" }, stems = stems,
-                state = JobState.Queued, createdAt = System.currentTimeMillis(),
+                state = JobState.Queued, createdAt = System.currentTimeMillis(), publish = toStore,
             )
             ExportHub.add(job)
-            if (destination != null) pendingSaveUri[job.id] = destination else pendingShare.add(job.id)
+            if (destination != null) pendingSaveUri[job.id] = destination else if (toStore) pendingPublishNotice.add(job.id) else pendingShare.add(job.id)
             ExportService.start(getApplication())
             notify(if (stems) "Stem export started. It keeps going if you leave the app." else "Export started. It keeps going if you leave the app.")
         }
@@ -615,6 +759,17 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         shareFile(f, if (job.stems) "application/zip" else mixMime(job.format))
     }
 
+    /** Opens the copy that was published to Music, in whatever player the user picks. */
+    fun openSaved(jobId: String) {
+        val job = ExportHub.jobs.value.firstOrNull { it.id == jobId } ?: return
+        val uri = job.savedUri?.let(Uri::parse) ?: return
+        val app = getApplication<Application>()
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, if (job.stems) "application/zip" else mixMime(job.format))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        // The item may have been deleted from Music since; say so instead of failing silently.
+        if (runCatching { app.startActivity(view) }.isFailure) notify("Couldn't open that file. It may have been moved or deleted.")
+    }
+
     /** Runs on every queue change. Writes finished mixes back to their project and delivers results the user asked for. */
     private fun onExportJobs(jobs: List<ExportJob>) {
         _ui.update { it.copy(exportJobs = jobs, exporting = jobs.any { j -> j.active }) }
@@ -627,6 +782,10 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             ExportHub.markApplied(job.id)
         }
         for (job in jobs) {
+            if (job.state == JobState.Ready && pendingPublishNotice.remove(job.id)) {
+                notify(if (job.savedUri != null) "Saved to ${PublishNames.placeLabel(job.stems)}: ${PublishNames.displayName(job.projectName, job.format, job.stems)}"
+                       else "Couldn't save to ${PublishNames.placeLabel(job.stems)}. Use Share on the export instead.")
+            } else if (job.state == JobState.Failed) pendingPublishNotice.remove(job.id)
             if (job.state != JobState.Ready) continue
             val uri = pendingSaveUri.remove(job.id)
             val share = pendingShare.remove(job.id)
@@ -644,6 +803,35 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- vocal polish & choir ----------
+    @Volatile private var vocalCancelRequested = false
+
+    /** Stops the running vocal job. Denoise / Auto Clean abort within ~50 ms; other stages finish, and their output is discarded. The original take is kept. */
+    fun cancelVocal() {
+        if (_ui.value.vocalBusy == null) return
+        vocalCancelRequested = true
+        NativeBridge.nVocalCancel(true)
+    }
+
+    /** Arms a new vocal job: clears any old cancel, shows [msg], and returns the progress poller to cancel when the job ends. */
+    private fun beginVocalJob(msg: String): Job {
+        vocalCancelRequested = false
+        NativeBridge.nVocalCancel(false)
+        _ui.update { it.copy(vocalBusy = msg, vocalProgress = null) }
+        return viewModelScope.launch {
+            while (true) {
+                val p = NativeBridge.nVocalProgress()
+                _ui.update { if (it.vocalBusy == null) it else it.copy(vocalProgress = p.takeIf { v -> v >= 0f }) }
+                delay(150)
+            }
+        }
+    }
+
+    private fun endVocalJob(poller: Job) {
+        poller.cancel()
+        NativeBridge.nVocalCancel(false)
+        _ui.update { it.copy(vocalBusy = null, vocalProgress = null) }
+    }
+
     /** Replaces a vocal take with its polished version (noise clean-up, tone, parallel compression, warmth, width, soft ceiling). Always starts from the untouched take, so polishing twice never stacks. */
     fun polishTrack(pid: String, tid: String, clean: Float, power: Float, width: Float) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
@@ -651,15 +839,15 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val current = t.audioFile?.let(::File)?.takeIf { it.isFile } ?: run { notify("This track has no audio yet"); return }
         if (_ui.value.vocalBusy != null) return
         val base = t.sourceFile?.let(::File)?.takeIf { it.isFile } ?: current
-        _ui.update { it.copy(vocalBusy = "Polishing…") }
+        val poller = beginVocalJob("Polishing…")
         viewModelScope.launch {
             val dst = File(store.audioDir(pid), "polished-${uid()}.wav")
             val ok = withContext(Dispatchers.Default) { NativeBridge.nVocal(base.absolutePath, dst.absolutePath, 0, "", "", clean, power, width, 0, 0, false) }
-            if (!ok) { dst.delete(); notify("Polish failed on this take"); _ui.update { it.copy(vocalBusy = null) }; return@launch }
+            if (!ok) { dst.delete(); endVocalJob(poller); notify(if (vocalCancelRequested) "Polish cancelled · original kept" else "Polish failed on this take"); return@launch }
             val dur = DfoxArchive.wavDurationSec(dst) ?: t.durationSec
             if (current != base) current.delete()
             editTrack(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = base.absolutePath, durationSec = dur) }
-            _ui.update { it.copy(vocalBusy = null) }
+            endVocalJob(poller)
             notify("Vocal polished")
         }
     }
@@ -675,18 +863,22 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val original = t.sourceFile?.let(::File)?.takeIf { it.isFile } ?: current
         // Auto Clean always starts from the untouched take to avoid accumulating its chain. Other operations continue from the current render.
         val input = if (label == "Auto Clean") original else current
-        _ui.update { it.copy(vocalBusy = "$label…") }
+        val poller = beginVocalJob("$label…")
         viewModelScope.launch {
             val dst = File(store.audioDir(pid), "${label.lowercase().replace(' ', '-')}-${uid()}.wav")
             val ok = runCatching { withContext(Dispatchers.Default) { processor(input, dst) } }.getOrDefault(false)
-            if (!ok) { dst.delete(); _ui.update { it.copy(vocalBusy = null) }; notify("$label could not process this take; the original was kept"); return@launch }
+            if (!ok || vocalCancelRequested) {
+                dst.delete(); endVocalJob(poller)
+                notify(if (vocalCancelRequested) "$label cancelled · original kept" else "$label could not process this take; the original was kept")
+                return@launch
+            }
             val duration = DfoxArchive.wavDurationSec(dst) ?: t.durationSec
             if (current != original) current.delete()
             editTrack(pid, tid) { tr ->
                 val moved = tr.copy(audioFile = dst.absolutePath, sourceFile = original.absolutePath, durationSec = duration)
                 if (premium) moved.withPremium("render:${premiumSlug(label)}", label, PremiumKind.Render) else moved
             }
-            _ui.update { it.copy(vocalBusy = null) }
+            endVocalJob(poller)
             notify("$label complete · original is recoverable")
         }
     }
@@ -696,11 +888,9 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val selected = project(pid)?.tracks?.firstOrNull { it.id == tid }
         if (selected?.audioFile == null || selected.kind == TrackKind.Beat) { notify("Select a recorded vocal first"); return }
         replaceVocalFile(pid, tid, "Auto Clean", { src, dst ->
-            val stage = File(dst.parentFile, "${dst.nameWithoutExtension}-stage.wav")
-            val cleaned = NativeBridge.nVocal(src.absolutePath, stage.absolutePath, 11, "", "", .75f, .6f, .5f, 0, 0, false)
+            // One native call, float from the first stage to the last; the only 16-bit write is the final file.
             val pr = project(pid)
-            val tuned = cleaned && NativeBridge.nVocal(stage.absolutePath, dst.absolutePath, 1, (pr?.musicalKey ?: "C").replace('♯', '#'), pr?.scale ?: "Major", .88f, 18f, 0f, 0, 0, false)
-            stage.delete(); tuned
+            NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 13, (pr?.musicalKey ?: "C").replace('♯', '#'), pr?.scale ?: "Major", .75f, .6f, .5f, AUTO_CLEAN_TUNE_STRENGTH, AUTO_CLEAN_RETUNE_MS, false)
         })
         val chain = mapOf("compressor" to EffectState(true, 85, "Heavy", 100), "highpass" to EffectState(true, 45, "Vocal rumble cut", 100),
             "gate" to EffectState(true, 70, "Room noise", 100), "bass" to EffectState(true, 88, "Deep bass", 100),
@@ -722,10 +912,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     /** De-clip, then plosive and breath control. */
     fun repairTake(pid: String, tid: String) = replaceVocalFile(pid, tid, "Repair Take", { src, dst ->
-        val stage = File(dst.parentFile, "${dst.nameWithoutExtension}-stage.wav")
-        val ok = NativeBridge.nVocal(src.absolutePath, stage.absolutePath, 7, "", "", 0f, 0f, 0f, 0, 0, false) &&
-            NativeBridge.nVocal(stage.absolutePath, dst.absolutePath, 8, "", "", .75f, 0f, 0f, 0, 0, false)
-        stage.delete(); ok
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 12, "", "", .75f, 0f, 0f, 0, 0, false)   // de-clip + plosive/breath repair in one float pass
     })
 
     /** Corrects a full vocal take to the project's key and scale, as in the web Auto Key Corrector. */
@@ -757,20 +944,25 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.vocalBusy != null) return
         val voices = HARMONY_VOICES.take(count.coerceIn(1, HARMONY_VOICES.size))
         val key = p.musicalKey.replace('♯', '#')
+        val poller = beginVocalJob("Building voice 1 of ${voices.size}…")
         viewModelScope.launch {
             val added = ArrayList<Track>()
             for ((i, v) in voices.withIndex()) {
+                if (vocalCancelRequested) break
                 _ui.update { it.copy(vocalBusy = "Building voice ${i + 1} of ${voices.size}…") }
                 val dst = File(store.audioDir(pid), "choir-${v.id}-${uid()}.wav")
                 val ok = withContext(Dispatchers.Default) { NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 2, key, p.scale, v.semitones.toFloat(), 0f, 0f, v.degrees, v.octaves, !inKey) }
                 if (!ok) { dst.delete(); continue }
+                if (vocalCancelRequested) { dst.delete(); break }
                 added += Track(
                     name = "${t.name} · ${v.name}", kind = TrackKind.Choir, colorIndex = (i + 1) % 6, durationSec = DfoxArchive.wavDurationSec(dst) ?: t.durationSec, audioFile = dst.absolutePath,
                     volume = v.volume, pan = v.pan, offsetMs = t.offsetMs,
                     effects = mapOf("compressor" to EffectState(true, 32, "Vocal"), "highpass" to EffectState(true, 24, "Vocal rumble cut"), "reverb" to EffectState(true, 30, "Medium room", 25)),
                 )
             }
-            _ui.update { it.copy(vocalBusy = null) }
+            val cancelled = vocalCancelRequested
+            endVocalJob(poller)
+            if (cancelled) { notify("Harmony generation cancelled"); return@launch }
             if (added.isEmpty()) { notify("Harmony generation failed on this take. Try a shorter take or fewer voices."); return@launch }
             edit(pid, touch = true) { pr -> val at = pr.tracks.indexOfFirst { it.id == tid }; val l = pr.tracks.toMutableList(); l.addAll(if (at < 0) 0 else at + 1, added); pr.copy(tracks = l) }
             selectTrack(added.first().id)
@@ -936,11 +1128,15 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        // viewModelScope is cancelled by now, so flush any debounced save synchronously.
+        // viewModelScope is cancelled by now. Hand only the projects with unsaved edits to an app-lifetime IO scope: nothing blocks the
+        // main thread (no ANR), and the writes are small atomic renames that finish even though this ViewModel is gone.
         saveJobs.values.forEach { it.cancel() }
-        _ui.value.projects.forEach { p -> kotlinx.coroutines.runBlocking { store.save(p) } }
+        val pending = dirty.keys.mapNotNull { id -> project(id) }
+        dirty.clear()
+        if (pending.isNotEmpty()) flushScope.launch { pending.forEach { p -> runCatching { store.save(p) } } }
         audioManager.unregisterAudioDeviceCallback(deviceCb)
         previewPlayer.release()
+        session.release()
         engine.stop()   // the engine and any running export belong to the app and keep going
     }
 }

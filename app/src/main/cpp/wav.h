@@ -38,7 +38,7 @@ bool probeWav(const std::string& path, WavInfo& out);
 bool writePcm16Wav(const std::string& path, int rate, int channels, const int16_t* samples, int64_t frames);
 
 // A track's audio as a mapped 16-bit interleaved WAV at targetRate. Files that are already PCM16 at that rate are mapped
-// as they are; anything else is converted once to "<path>.r<rate>.cache.wav" (reused while newer than the source).
+// as they are; anything else is converted once to "<path>.r<rate>.v2.cache.wav" (reused while newer than the source).
 struct MappedPcm {
     std::shared_ptr<MappedFile> file;
     const int16_t* data = nullptr;
@@ -53,6 +53,7 @@ public:
     ~WavWriter();
     bool open(const std::string& path, int rate, int channels);
     bool writeFloat(const float* samples, size_t count);
+    bool writeInt16(const int16_t* samples, size_t count);   // already quantised, e.g. from the converter
     int64_t close();  // finalises the header; returns frames written
 private:
     FILE* f_ = nullptr;
