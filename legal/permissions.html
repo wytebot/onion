@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Permissions &amp; Data Safety · Onion</title><meta name="description" content="What Android permissions Onion asks for and why."><meta name="robots" content="index,follow">
+<style>*{box-sizing:border-box}:root{--bg:#fff;--fg:#1c1b22;--mut:#5f5d6b;--acc:#6d3fd9;--card:#f6f4fb;--bd:#e3dff0}
+@media(prefers-color-scheme:dark){:root{--bg:#0f0e14;--fg:#ecebf3;--mut:#a3a1b3;--acc:#a98bff;--card:#181722;--bd:#2a2938}}
+html{-webkit-text-size-adjust:100%}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:28px 20px 64px}h1{font-size:1.9rem;line-height:1.2;margin:.2em 0 .1em}h2{font-size:1.2rem;margin:2em 0 .4em}
+p,li{color:var(--fg)}.meta{color:var(--mut);font-size:.9rem;margin:0 0 1.5em}a{color:var(--acc)}ul{padding-left:1.25em}li{margin:.3em 0}
+.nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 22px;font-size:.85rem}.nav a{padding:6px 11px;border:1px solid var(--bd);border-radius:999px;text-decoration:none;color:var(--mut)}
+.nav a.on{background:var(--acc);border-color:var(--acc);color:#fff}.box{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px 16px;margin:1.2em 0}
+table{border-collapse:collapse;width:100%;font-size:.93rem;display:block;overflow-x:auto}th,td{border:1px solid var(--bd);padding:8px 10px;text-align:left;vertical-align:top}th{background:var(--card)}
+footer{margin-top:3em;color:var(--mut);font-size:.85rem;border-top:1px solid var(--bd);padding-top:1em}</style></head><body><main>
+<div class="nav"><a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Service</a><a href="subscriptions.html">Subscriptions, Payments &amp; Refunds</a><a href="permissions.html" class=on>Permissions &amp; Data Safety</a><a href="copyright.html">Copyright &amp; Content Policy</a><a href="delete-account.html">Data &amp; Account Deletion</a><a href="licenses.html">Open-source Licenses</a><a href="faq.html">FAQs</a></div>
+<h1>Permissions &amp; Data Safety</h1><p class="meta">Onion for Android · Last updated December 19, 2026</p>
+
+<p>Onion asks only for what it needs. Here is every permission and its purpose.</p>
+<table><tr><th>Permission</th><th>Why we need it</th></tr>
+<tr><td>Microphone (RECORD_AUDIO)</td><td>To record your voice and instruments, monitor yourself in headphones and calibrate mic timing. Audio is processed on the device and not uploaded. Asked only when you start recording or calibrating.</td></tr>
+<tr><td>Modify audio settings</td><td>To route audio (speaker, wired or Bluetooth headphones) for low-latency recording and playback.</td></tr>
+<tr><td>Internet</td><td>For sign-in, Pro checkout, Pro status checks, payment history and account deletion. Editing and exporting audio works offline, except premium exports, which need a Pro status check.</td></tr>
+<tr><td>Foreground service (data sync)</td><td>To keep a long export running while the app is in the background, with a visible notification.</td></tr>
+<tr><td>Notifications</td><td>To show export progress and completion. Optional: you can deny it.</td></tr></table>
+<p>Onion uses Android's file picker and share sheet to import and save files, so it does not need broad storage access.</p>
+<h2>Data safety summary</h2>
+<table><tr><th>Data</th><th>Collected?</th><th>Details</th></tr>
+<tr><td>Voice and audio recordings</td><td>No</td><td>Stay on your device; never sent to us.</td></tr>
+<tr><td>Email, name, account ID</td><td>Yes, if you sign in</td><td>For sign-in and account management. Deletable in the app.</td></tr>
+<tr><td>Purchase history</td><td>Yes, if you buy Pro</td><td>Plan, amount, status, reference, dates.</td></tr>
+<tr><td>Payment card details</td><td>No</td><td>Entered only on Flutterwave's page.</td></tr>
+<tr><td>Location, contacts, photos, files</td><td>No</td><td>Not accessed.</td></tr>
+<tr><td>Ads / advertising ID / third-party analytics</td><td>No</td><td>Not used in this version.</td></tr></table>
+<p>Data in transit is encrypted (HTTPS). You can request deletion any time: <a href="delete-account.html">Data &amp; Account Deletion</a>. Full details: <a href="privacy.html">Privacy Policy</a>. Contact: <a href="mailto:wytetechcompany@gmail.com">wytetechcompany@gmail.com</a></p>
+<footer>Onion is published by Wyte Tech Company. Questions? <a href="mailto:wytetechcompany@gmail.com">wytetechcompany@gmail.com</a> · <a href="https://onion-wytebot.vercel.app">onion-wytebot.vercel.app</a></footer>
+</main></body></html>
