@@ -10,11 +10,13 @@ New file `app/src/main/cpp/denoise.cpp` (added to CMake). New `nVocal` ops:
 | 9 | Phone-mic correction: 90 Hz HPF, 260 Hz box dip, 3.3 kHz harsh dip, 10.5 kHz air shelf. a = amount |
 | 10 | Level rider toward a target RMS, gated so noise is never lifted, soft ceiling |
 | 11 | Auto Clean in one float pass: DC, de-clip, spectral denoise, repair, phone fix, rider, loudness, ceiling (no 16-bit requantising between stages) |
+| 12 | Repair Take in one float pass: de-clip then plosive + breath repair. a = amount (see VOCAL-REPAIR-ITEM7.md) |
+| 13 | Auto Clean + key-aware tuning in one float pass. a,b,c as op 11; key, scale; i1 = tune strength 0..100, i2 = retune ms |
 
 ## App wiring
-- Auto Clean = op 11, then key-aware tuning (op 1). Original take stays recoverable.
+- Auto Clean = op 13 (op 11's chain then key-aware tuning, one float pass). Original take stays recoverable.
 - Denoise Voice now uses op 6 (was the op 5 gate).
-- New Pro tools in the Auto sheet and clip menu: Phone Mic Fix (op 9), Repair Take (op 7 then 8). Both are recorded in the premium manifest. Say if either should be free.
+- New Pro tools in the Auto sheet and clip menu: Phone Mic Fix (op 9), Repair Take (op 12: de-clip then repair, one float pass). Both are recorded in the premium manifest. Say if either should be free.
 - Auto Level (free) now uses the op 10 level rider instead of the old polish chain.
 
 ## Host test (synthetic voice + white noise, 48 kHz)

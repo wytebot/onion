@@ -10,7 +10,7 @@ Library, Studio (transport, track controls, clip-position nudge, context actions
 
 ## Build
 Open in Android Studio (Ladybug or newer, JDK 17) and run. CLI: `./gradlew assembleDebug` (the wrapper scripts are included; the binary `gradle-wrapper.jar` is not, so run `gradle wrapper --gradle-version 8.9` once, or use the included GitHub Actions workflow which does it for you).
-Set `onion.legalBaseUrl` in `gradle.properties` to where your `/legal/*.html` pages are hosted.
+The legal pages are in `legal/` (privacy, terms, subscriptions, permissions, copyright, delete-account, licenses, faq). Deploy that folder so it is served at `https://onion-wytebot.vercel.app/legal/` (for a Vercel project, put it in `public/legal/`). `onion.legalBaseUrl` in `gradle.properties` already points there. Support contact: wytetechcompany@gmail.com.
 The current source has not been compiled in this environment because the Android SDK and system Gradle are unavailable. Use the GitHub Actions workflow or Android Studio to perform the first build and device validation.
 
 ## Native audio engine
