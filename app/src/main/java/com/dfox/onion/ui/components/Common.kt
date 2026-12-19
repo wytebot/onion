@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.dfox.onion.ui.theme.OnionColors as C
 import kotlin.math.abs
 import kotlin.math.sin
@@ -185,4 +186,22 @@ fun fmtTime(sec: Float): String {
     val s = sec.coerceAtLeast(0f)
     val m = (s / 60).toInt(); val r = s - m * 60
     return "%02d:%02d.%d".format(m, r.toInt(), ((r % 1f) * 10).toInt())
+}
+
+/** Blocking "working…" popup. Cannot be dismissed by tapping outside or Back; [onBackground] adds a button for work that continues anyway. */
+@Composable
+fun ProcessingDialog(title: String, detail: String?, onBackground: (() -> Unit)? = null) {
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        containerColor = C.Surface2,
+        title = { Text(title, color = C.Text) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Surface3)
+                if (!detail.isNullOrBlank()) Text(detail, color = C.Text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        confirmButton = { if (onBackground != null) TextButton(onBackground) { Text("Continue in background", color = C.Accent) } },
+    )
 }

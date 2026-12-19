@@ -80,6 +80,11 @@ data class UiState(
     val exportJobs: List<ExportJob> = emptyList(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    /** Blocking "working…" popup (adding a beat, exporting). Null = hidden. */
+    val processing: String? = null,
+    val processingDetail: String? = null,
+    /** True when the work keeps going without the popup (an export), so the popup may offer "Continue in background". */
+    val processingBackgroundable: Boolean = false,
 )
 
 /** Auto Clean's key-aware tuning step. Strength is on autoTune's 0..100 scale (native divides by 100). */
@@ -228,6 +233,18 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
      *  Only errors, blockers and payment/export outcomes go through [notify] and appear as a toast. */
     @Suppress("UNUSED_PARAMETER")
     fun ack(msg: String) = Unit
+
+    // ---------- processing popup ----------
+    /** Export job whose progress the popup is following; cleared when it finishes, fails, is removed or the user hides the popup. */
+    private var watchedExportJob: String? = null
+    private fun showProcessing(title: String, detail: String? = null, backgroundable: Boolean = false) =
+        _ui.update { it.copy(processing = title, processingDetail = detail, processingBackgroundable = backgroundable) }
+    private fun hideProcessing() {
+        watchedExportJob = null
+        _ui.update { if (it.processing == null) it else it.copy(processing = null, processingDetail = null, processingBackgroundable = false) }
+    }
+    /** "Continue in background": hides the popup; the export itself keeps running in its service. */
+    fun dismissProcessing() = hideProcessing()
     fun setQuery(q: String) = _ui.update { it.copy(query = q) }
     fun toggleHaptics() = _ui.update { it.copy(hapticsOn = !it.hapticsOn) }
     fun toggleMonitor() {
@@ -386,21 +403,25 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun importAudio(pid: String, uri: Uri, asBeat: Boolean) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
-            val name = withContext(Dispatchers.IO) {
-                runCatching {
-                    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
+            showProcessing(if (asBeat) "Adding beat…" else "Adding audio…", "Preparing the file")
+            try {
+                val name = withContext(Dispatchers.IO) {
+                    runCatching {
+                        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    }.getOrNull()?.substringBeforeLast('.')
+                } ?: "Imported audio"
+                _ui.update { it.copy(processingDetail = name) }
+                val dest = File(store.audioDir(pid), "import-${System.currentTimeMillis()}.wav")
+                withContext(Dispatchers.IO) { runCatching { AudioImporter.toWav(ctx, uri, dest) } }
+                    .onSuccess { dur ->
+                        addTrack(pid, name, if (asBeat) TrackKind.Beat else TrackKind.Vocal, dur, dest.absolutePath)
                     }
-                }.getOrNull()?.substringBeforeLast('.')
-            } ?: "Imported audio"
-            ack("Importing “$name”…")
-            val dest = File(store.audioDir(pid), "import-${System.currentTimeMillis()}.wav")
-            withContext(Dispatchers.IO) { runCatching { AudioImporter.toWav(ctx, uri, dest) } }
-                .onSuccess { dur ->
-                    addTrack(pid, name, if (asBeat) TrackKind.Beat else TrackKind.Vocal, dur, dest.absolutePath)
-                    ack("Added “$name”")
-                }
-                .onFailure { dest.delete(); notify("Couldn't read that audio file") }
+                    .onFailure { dest.delete(); notify("Couldn't read that audio file") }
+            } finally {
+                hideProcessing()
+            }
         }
     }
     fun removeTrack(pid: String, tid: String) = edit(pid, touch = true) { p -> p.copy(tracks = p.tracks.filterNot { it.id == tid }) }
@@ -713,31 +734,42 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         if (format == "mp3" && !Mp3Encoder.available) { notify("MP3 isn't included in this build. Choose WAV or M4A."); return }
         stopPreview()
         viewModelScope.launch {
-            if (p.premiumUsed) {
-                // Never trust a cached/offline entitlement for a premium render. Ask the billing server now.
-                val verified = billing.status()
-                if (verified == null || !verified.active || verified.expiresAt <= verified.serverTime) {
-                    if (verified != null) applyPro(0L, null)
-                    val used = p.premiumFeatureLabels.let { l -> l.take(3).joinToString(", ") + if (l.size > 3) "…" else "" }
-                    notify(if (verified == null) "Connect to the internet to verify Onion Pro before exporting." else "This project uses Onion Pro tools ($used). Preview is free; activate or restore Pro to export.")
-                    return@launch
+            showProcessing(if (stems) "Exporting stems…" else "Exporting your mix…", "Getting ready", backgroundable = true)
+            try {
+                if (p.premiumUsed) {
+                    // Never trust a cached/offline entitlement for a premium render. Ask the billing server now.
+                    _ui.update { it.copy(processingDetail = "Checking Onion Pro") }
+                    val verified = billing.status()
+                    if (verified == null || !verified.active || verified.expiresAt <= verified.serverTime) {
+                        if (verified != null) applyPro(0L, null)
+                        val used = p.premiumFeatureLabels.let { l -> l.take(3).joinToString(", ") + if (l.size > 3) "…" else "" }
+                        hideProcessing()
+                        notify(if (verified == null) "Connect to the internet to verify Onion Pro before exporting." else "This project uses Onion Pro tools ($used). Preview is free; activate or restore Pro to export.")
+                        return@launch
+                    }
+                    val seen = maxOf(verified.serverTime, proCache.read()?.serverTime ?: 0L)
+                    proCache.save(verified.expiresAt, verified.plan?.name, seen, verified.usdNgnRate)
+                    applyPro(verified.expiresAt, verified.plan?.name)
                 }
-                val seen = maxOf(verified.serverTime, proCache.read()?.serverTime ?: 0L)
-                proCache.save(verified.expiresAt, verified.plan?.name, seen, verified.usdNgnRate)
-                applyPro(verified.expiresAt, verified.plan?.name)
+                // The background job reads the project from disk, so save the current state first.
+                _ui.update { it.copy(processingDetail = "Saving your project") }
+                withContext(Dispatchers.IO) { store.save(p) }
+                val toStore = publish && destination == null && MediaStorePublisher.available
+                val job = ExportJob(
+                    id = uid(), projectId = pid, projectName = p.name,
+                    format = when (format) { "wav" -> "wav"; "mp3" -> "mp3"; else -> "m4a" }, stems = stems,
+                    state = JobState.Queued, createdAt = System.currentTimeMillis(), publish = toStore,
+                )
+                ExportHub.add(job)
+                watchedExportJob = job.id   // after add: an earlier queue update must not read the missing job as "finished"
+                if (destination != null) pendingSaveUri[job.id] = destination else if (toStore) pendingPublishNotice.add(job.id) else pendingShare.add(job.id)
+                ExportService.start(getApplication())
+                _ui.update { it.copy(processingDetail = "Waiting to start") }
+            } catch (t: Throwable) {
+                hideProcessing()
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                notify("Couldn't start the export. Check free storage and try again.")
             }
-            // The background job reads the project from disk, so save the current state first.
-            withContext(Dispatchers.IO) { store.save(p) }
-            val toStore = publish && destination == null && MediaStorePublisher.available
-            val job = ExportJob(
-                id = uid(), projectId = pid, projectName = p.name,
-                format = when (format) { "wav" -> "wav"; "mp3" -> "mp3"; else -> "m4a" }, stems = stems,
-                state = JobState.Queued, createdAt = System.currentTimeMillis(), publish = toStore,
-            )
-            ExportHub.add(job)
-            if (destination != null) pendingSaveUri[job.id] = destination else if (toStore) pendingPublishNotice.add(job.id) else pendingShare.add(job.id)
-            ExportService.start(getApplication())
-            notify(if (stems) "Stem export started. It keeps going if you leave the app." else "Export started. It keeps going if you leave the app.")
         }
     }
 
@@ -777,6 +809,14 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     /** Runs on every queue change. Writes finished mixes back to their project and delivers results the user asked for. */
     private fun onExportJobs(jobs: List<ExportJob>) {
         _ui.update { it.copy(exportJobs = jobs, exporting = jobs.any { j -> j.active }) }
+        watchedExportJob?.let { wid ->
+            val w = jobs.firstOrNull { it.id == wid }
+            when {
+                w == null || !w.active -> hideProcessing()   // finished (Ready/Failed) or removed
+                w.state == JobState.Rendering -> _ui.update { it.copy(processingDetail = "Rendering and encoding") }
+                else -> Unit
+            }
+        }
         if (!_ui.value.loaded) return   // projects not read yet; the load completion calls this again
         // Drop export files nothing refers to any more (old renders, removed jobs, deleted projects).
         val keep = jobs.mapNotNull { it.file }.toSet() + _ui.value.projects.mapNotNull { it.mixFile }
@@ -1107,7 +1147,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val p = project(pid) ?: return
         if (p.tracks.none { it.audioFile != null }) { notify("Nothing to archive yet — add a track first"); return }
         viewModelScope.launch {
-            val f = withContext(Dispatchers.IO) { runCatching { DfoxArchive.export(p, store.exportDir()) }.getOrNull() }
+            showProcessing("Exporting project…", "Packing tracks into a .dfox file")
+            val f = try { withContext(Dispatchers.IO) { runCatching { DfoxArchive.export(p, store.exportDir()) }.getOrNull() } } finally { hideProcessing() }
             if (f == null) notify("Archive export failed — check free storage") else { notify("Archived ${f.name}"); shareFile(f, "application/octet-stream") }
         }
     }

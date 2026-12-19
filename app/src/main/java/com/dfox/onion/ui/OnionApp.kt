@@ -17,6 +17,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.dfox.onion.OnionViewModel
 import com.dfox.onion.ui.components.ActionSheet
+import com.dfox.onion.ui.components.ProcessingDialog
 import com.dfox.onion.ui.components.SheetAction
 import com.dfox.onion.ui.screens.*
 import com.dfox.onion.ui.theme.OnionColors as C
@@ -96,6 +97,8 @@ fun OnionApp(vm: OnionViewModel) {
     // Messages appear as the web build's toast: a dark pill at the top, under the status bar.
     SnackbarHost(snack, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)) { data -> StudioToast(data.visuals.message) }
     }
+
+    ui.processing?.let { ProcessingDialog(it, ui.processingDetail, if (ui.processingBackgroundable) ({ vm.dismissProcessing() }) else null) }
 
     if (menu) ActionSheet(
         "Onion",
