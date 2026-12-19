@@ -1,7 +1,7 @@
 # Onion (native Android)
 
 Native Android application: Kotlin, Jetpack Compose, and a C++ Oboe audio engine.
-Package id `app.dfoxedac.vercel`, so it installs over the Capacitor build. Bump `versionCode` past the last upload.
+Package id `com.onion001.studio` (a new app id, so it does not install over the old Capacitor build). Bump `versionCode` past the last upload.
 
 ## Native Android studio
 This is a Kotlin + Jetpack Compose + C++/Oboe Android application. The studio UI does not load the web app and contains no WebView/JavaScript runtime. Projects and audio are stored in app-private storage.

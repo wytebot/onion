@@ -18,8 +18,8 @@
 3. **Gradle wrapper jar is missing** from the source zip. CI now generates it (`.github/workflows/android.yml`, step "Generate Gradle wrapper jar if missing"), then runs `./gradlew --version` to confirm it works. To keep it, download the `gradle-wrapper` artifact from a green run and commit those four files. Locally: `gradle wrapper --gradle-version 8.9`.
 4. **Server endpoints must be live.** `/api/billing/checkout`, `/status`, `/history`, `/api/account/delete`, and the webhook. The app fails closed without them.
 5. **Set the deployed origins** in `gradle.properties`: `onion.legalBaseUrl` (the release build refuses the placeholder) and `onion.apiBaseUrl` if it differs.
-6. **Firebase**: register the SHA-1 and SHA-256 of the debug, upload and Play signing keys. Without this, Google sign-in fails.
-7. **Keystore**: create an upload key and keep it out of the repository. Build with `-Ponion.keystoreFile=... ONION_KEYSTORE_PASSWORD=...` (see `build.gradle.kts`).
+6. **Firebase**: put `google-services.json` (package `com.onion001.studio`) in the project root, next to `settings.gradle.kts`. The build reads the API key and web client id from it; release builds fail without it. Also register the SHA-1 and SHA-256 of the debug, upload and Play signing keys. Without this, Google sign-in fails.
+7. **Keystore**: create an upload key and keep it out of the repository. The release APK and AAB are built by `.github/workflows/release.yml` (Actions > Release build > Run workflow) or locally with `./gradlew assembleRelease bundleRelease`; outputs are in `app/build/outputs/apk/release/` and `app/build/outputs/bundle/release/`. Build with `-Ponion.keystoreFile=... ONION_KEYSTORE_PASSWORD=...` (see `build.gradle.kts`).
 8. **MP3 export** needs LAME 3.100 unpacked at `app/src/main/cpp/third_party/lame`. Without it the MP3 option stays hidden.
 
 ## Blocking: money and policy

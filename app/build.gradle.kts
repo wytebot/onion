@@ -9,6 +9,24 @@ plugins {
 val releaseKeystore: String? = (project.findProperty("onion.keystoreFile") as String?) ?: System.getenv("ONION_KEYSTORE_FILE")
 fun releaseSecret(prop: String, env: String): String? = (project.findProperty(prop) as String?) ?: System.getenv(env)
 
+// Firebase config. The app expects google-services.json (or google.json) in the PROJECT ROOT, next to settings.gradle.kts.
+// The Firebase web API key and the Google web client id are read from it, so they are no longer copied by hand.
+// gradle.properties (onion.firebaseApiKey / onion.googleWebClientId) is only a fallback for debug and CI builds without the file.
+// A release build (assembleRelease / bundleRelease) refuses to run without a matching file.
+val appId = "com.onion001.studio"
+val googleConfigFile: File? = listOf("google-services.json", "google.json").map { rootProject.file(it) }.firstOrNull { it.isFile }
+val googleClient: Map<*, *>? = googleConfigFile?.let { f ->
+    val root = groovy.json.JsonSlurper().parse(f) as? Map<*, *>
+    (root?.get("client") as? List<*>)?.filterIsInstance<Map<*, *>>()?.firstOrNull {
+        ((it["client_info"] as? Map<*, *>)?.get("android_client_info") as? Map<*, *>)?.get("package_name") == appId
+    }
+}
+val googleApiKey: String? = ((googleClient?.get("api_key") as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("current_key") as? String
+val googleWebClientId: String? = (googleClient?.get("oauth_client") as? List<*>)?.filterIsInstance<Map<*, *>>()
+    ?.firstOrNull { it["client_type"].toString() == "3" }?.get("client_id") as? String
+if (googleConfigFile == null) logger.warn("google-services.json not found in the project root. Google sign-in uses gradle.properties values; a release build will fail.")
+else if (googleClient == null) logger.warn("${googleConfigFile.name} has no client for package $appId.")
+
 android {
     namespace = "com.dfox.onion"
     signingConfigs {
@@ -24,8 +42,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // Same id as the Capacitor build, so this installs as an update to it.
-        applicationId = "app.dfoxedac.vercel"
+        applicationId = appId
         minSdk = 26
         targetSdk = 35
         versionCode = (project.findProperty("onion.versionCode") as String?)?.toInt() ?: 37
@@ -35,8 +52,8 @@ android {
         fun prop(k: String) = (project.findProperty(k) as String?) ?: ""
         val api = prop("onion.apiBaseUrl").ifBlank { Regex("^(https?://[^/]+)").find(legal)?.value ?: "" }.trimEnd('/')
         buildConfigField("String", "API_BASE_URL", "\"$api\"")
-        buildConfigField("String", "FIREBASE_API_KEY", "\"${prop("onion.firebaseApiKey")}\"")
-        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${prop("onion.googleWebClientId")}\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"${googleApiKey ?: prop("onion.firebaseApiKey")}\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${googleWebClientId ?: prop("onion.googleWebClientId")}\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_shared") } }
     }
@@ -56,6 +73,12 @@ android {
                 gradle.taskGraph.whenReady {
                     if (hasTask(":app:assembleRelease") || hasTask(":app:bundleRelease"))
                         throw GradleException("Set onion.legalBaseUrl in gradle.properties before building a release.")
+                }
+            }
+            if (googleClient == null || googleApiKey.isNullOrBlank() || googleWebClientId.isNullOrBlank()) {
+                gradle.taskGraph.whenReady {
+                    if (hasTask(":app:assembleRelease") || hasTask(":app:bundleRelease"))
+                        throw GradleException("Put google-services.json for package $appId in the project root (next to settings.gradle.kts). It must contain an api_key and a web oauth client (client_type 3).")
                 }
             }
             isMinifyEnabled = true
