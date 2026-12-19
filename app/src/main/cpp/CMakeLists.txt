@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(oboe REQUIRED CONFIG)   # from the com.google.oboe:oboe AAR (prefab)
 
-set(ONION_SOURCES jni.cpp engine.cpp mixer.cpp wav.cpp fx.cpp vocal.cpp denoise.cpp mp3.cpp)
+set(ONION_SOURCES jni.cpp engine.cpp offline.cpp mixer.cpp wav.cpp fx.cpp vocal.cpp denoise.cpp mp3.cpp)
 
 # Optional MP3 encoder. LAME is not bundled in this source tree. Put an unpacked LAME 3.100 source tree at
 # app/src/main/cpp/third_party/lame (with include/lame.h and libmp3lame/*.c). If it is missing, the build still

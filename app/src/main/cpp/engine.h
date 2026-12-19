@@ -6,6 +6,7 @@
 #include <thread>
 #include <oboe/Oboe.h>
 #include "mixer.h"
+#include "latency.h"
 
 namespace onion {
 
@@ -14,6 +15,7 @@ public:
     Engine();
     ~Engine();
     bool init();                         // opens the output stream (does not start it)
+    int sampleRate() const { return rate_; }   // output rate; offline renders use it so WAV mapping matches live
     std::string info() const;
 
     bool setTrack(const std::string& id, const std::string& path, float vol, float pan, bool mute, bool solo, int offsetMs);
@@ -29,8 +31,6 @@ public:
     void seek(double sec);
     bool startRecord(const std::string& path, bool monitor);
     double stopRecord();                 // seconds written, or -1 on failure
-    double exportMix(const std::string& wavPath);   // blocking offline render of all tracks to a stereo PCM16 WAV; seconds or -1
-    double exportStem(const std::string& trackId, const std::string& wavPath);   // one track alone, full mix length; seconds or -1
     double calibrate();                  // blocking (~2 s): measured output+input round trip in ms, or -1 (needs speaker->mic path)
 
     double positionSec() const;
@@ -39,21 +39,29 @@ public:
     void setMetronome(bool on, int bpm) { if (mixer_) mixer_->setMetronome(on, bpm); }
     void setMonitor(bool on) { if (mixer_) mixer_->setMonitor(on); monitor_.store(on); }
     void setLatencyMs(double ms) { latencyMs_.store(ms); }  // <0 = automatic estimate
+    void setRouteExtraMs(double ms) { routeExtraMs_.store(ms); }   // Bluetooth codec allowance for the active output route
+    double lastTrimMs() const { return lastTrimMs_.load(); }
 
     // Called from Oboe threads.
     oboe::DataCallbackResult onOut(float* data, int32_t frames);
     oboe::DataCallbackResult onIn(const float* data, int32_t frames);
     void onOutError(oboe::Result r);
+    void onInError(oboe::AudioStream* s, oboe::Result r);   // mic stream lost mid-take: finalise the WAV, flag it for Kotlin
+    bool inputLost() const { return inputLost_.load(); }       // a take was ended by a lost input and is waiting for stopRecord()
 
 private:
     class OutCb;
     class InCb;
-    bool openOutput();
+    bool openOutput(bool lowLatency);    // caller holds streamMu_
+    bool ensureOutputMode(bool lowLatency);   // reopens the output if its mode differs; only while the transport is stopped
     oboe::Result openInput();            // caller holds streamMu_
+    double finishRecordLocked();         // caller holds recMu_ and recording_ is true
     void startOutput();
     void stopOutput();
-    void writerLoop(std::string path, int64_t skipFrames);
+    void writerLoop(std::string path);
+    void resolveTrim();                  // writer thread: measures stream latency, then publishes the head trim
 
+    std::mutex recMu_;                   // serialises start/stop/lost-input handling (never taken on audio threads); order: recMu_ then streamMu_
     std::mutex streamMu_;
     std::shared_ptr<oboe::AudioStream> out_, in_;
     std::shared_ptr<OutCb> outCb_;
@@ -61,6 +69,7 @@ private:
     std::unique_ptr<Mixer> mixer_;
     int rate_ = 0;
     bool outStarted_ = false;
+    bool outLowLatency_ = false;         // mode the current output stream was opened in (guarded by streamMu_)
 
     SpscRing monRing_{1 << 16};
     std::unique_ptr<SpscRing> recRing_;
@@ -68,7 +77,10 @@ private:
     std::atomic<bool> stopWriter_{false}, writerFailed_{false}, recording_{false}, monitor_{false}, shuttingDown_{false};
     std::atomic<int64_t> framesWritten_{0}, dropped_{0};
     std::atomic<float> level_{0.f};
-    std::atomic<double> latencyMs_{-1.0};
+    std::atomic<double> latencyMs_{-1.0}, routeExtraMs_{0.0}, lastTrimMs_{0.0};
+    std::atomic<int64_t> trimFrames_{0};
+    std::atomic<bool> inputLost_{false};
+    std::atomic<double> lostSeconds_{0.0};
 
     // Calibration probe (see calibrate()).
     std::atomic<bool> calibrating_{false}, probeArmed_{false}, calHit_{false};

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <vector>
 
 #define LOG_TAG "OnionEngine"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -21,12 +22,14 @@ private:
     Engine* e_;
 };
 
-class Engine::InCb : public oboe::AudioStreamDataCallback {
+class Engine::InCb : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
     explicit InCb(Engine* e) : e_(e) {}
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* data, int32_t n) override {
         return e_->onIn(static_cast<const float*>(data), n);
     }
+    // Runs on Oboe's error thread (never the audio thread): Bluetooth/USB unplug, call pre-emption, route change.
+    void onErrorAfterClose(oboe::AudioStream* s, oboe::Result r) override { e_->onInError(s, r); }
 private:
     Engine* e_;
 };
@@ -41,11 +44,11 @@ Engine::~Engine() {
     if (in_) { in_->requestStop(); in_->close(); in_.reset(); }
 }
 
-bool Engine::openOutput() {
+bool Engine::openOutput(bool lowLatency) {
     oboe::AudioStreamBuilder b;
     b.setDirection(oboe::Direction::Output)
         ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-        ->setSharingMode(oboe::SharingMode::Exclusive)
+        ->setSharingMode(lowLatency ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
         ->setFormat(oboe::AudioFormat::Float)
         ->setChannelCount(oboe::ChannelCount::Stereo)
         ->setUsage(oboe::Usage::Media)
@@ -56,19 +59,37 @@ bool Engine::openOutput() {
         ->setErrorCallback(outCb_);
     if (rate_ > 0) b.setSampleRate(rate_)->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium);
     oboe::Result r = b.openStream(out_);
+    if (r != oboe::Result::OK && !lowLatency) {
+        // Playback only: a device that refuses a shared low-latency stream still plays on the default power-saving path.
+        LOGE("open shared output failed (%s); retrying with default performance mode", oboe::convertToText(r));
+        out_.reset();
+        b.setPerformanceMode(oboe::PerformanceMode::None);
+        r = b.openStream(out_);
+    }
     if (r != oboe::Result::OK) { LOGE("open output failed: %s", oboe::convertToText(r)); out_.reset(); return false; }
     if (rate_ == 0) rate_ = out_->getSampleRate();
-    out_->setBufferSizeInFrames(out_->getFramesPerBurst() * 2);
-    LOGI("output: %d Hz, burst %d, api %s", out_->getSampleRate(), out_->getFramesPerBurst(), oboe::convertToText(out_->getAudioApi()));
+    outLowLatency_ = lowLatency;
+    out_->setBufferSizeInFrames(outputBufferFrames(lowLatency, out_->getFramesPerBurst(), out_->getSampleRate()));
+    LOGI("output: %d Hz, burst %d, buffer %d, %s, api %s", out_->getSampleRate(), out_->getFramesPerBurst(), out_->getBufferSizeInFrames(),
+         lowLatency ? "low latency (recording)" : "playback buffer", oboe::convertToText(out_->getAudioApi()));
     return true;
+}
+
+bool Engine::ensureOutputMode(bool lowLatency) {
+    std::lock_guard<std::mutex> g(streamMu_);
+    if (out_ && outLowLatency_ == lowLatency) return true;
+    if (out_) { out_->requestStop(); out_->close(); out_.reset(); }
+    outStarted_ = false;
+    return openOutput(lowLatency);
 }
 
 bool Engine::init() {
     outCb_ = std::make_shared<OutCb>(this);
     inCb_ = std::make_shared<InCb>(this);
     std::lock_guard<std::mutex> g(streamMu_);
-    if (!openOutput()) return false;
+    if (!openOutput(false)) return false;     // playback buffer until a recording or calibration asks for low latency
     mixer_ = std::make_unique<Mixer>(rate_);
+    mixer_->startPager();                    // keeps the next seconds of every mapped track resident, off the audio thread
     return true;
 }
 
@@ -88,7 +109,9 @@ bool Engine::setTrack(const std::string& id, const std::string& path, float vol,
         t->channels = mp.channels; t->frames = mp.frames; t->data = mp.data; t->map = std::move(mp.file);
         if (t->map) t->map->willNeed(0, t->map->size());
     }
-    t->volume = vol; t->pan = pan; t->mute = mute; t->solo = solo;
+    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(1.5f, vol)) : 1.f;
+    t->pan = std::isfinite(pan) ? std::max(-1.f, std::min(1.f, pan)) : 0.f;
+    t->mute = mute; t->solo = solo;
     t->offsetFrames = (int64_t)offsetMs * rate_ / 1000;
     mixer_->setTrack(std::move(t));
     return true;
@@ -98,7 +121,9 @@ void Engine::updateTrack(const std::string& id, float vol, float pan, bool mute,
     if (!mixer_) return;
     auto t = mixer_->find(id);
     if (!t) return;
-    t->volume = vol; t->pan = pan; t->mute = mute; t->solo = solo;
+    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(1.5f, vol)) : 1.f;
+    t->pan = std::isfinite(pan) ? std::max(-1.f, std::min(1.f, pan)) : 0.f;
+    t->mute = mute; t->solo = solo;
     t->offsetFrames = (int64_t)offsetMs * rate_ / 1000;
 }
 
@@ -130,7 +155,7 @@ void Engine::removeTrack(const std::string& id) { if (mixer_) mixer_->removeTrac
 
 void Engine::startOutput() {
     std::lock_guard<std::mutex> g(streamMu_);
-    if (!out_ && !openOutput()) return;
+    if (!out_ && !openOutput(outLowLatency_)) return;
     if (!outStarted_) {
         oboe::Result r = out_->requestStart();
         if (r == oboe::Result::OK) outStarted_ = true; else LOGE("start output: %s", oboe::convertToText(r));
@@ -148,6 +173,7 @@ bool Engine::play() {
     if (mixer_->totalFrames() <= 0) return false;
     if (mixer_->position() >= mixer_->totalFrames()) mixer_->seek(0);
     mixer_->setRecording(false);
+    ensureOutputMode(false);              // after a take the stream is still low-latency; playback wants the bigger buffer
     mixer_->prefetch();
     mixer_->resetFx();
     mixer_->setRunning(true);
@@ -224,7 +250,7 @@ void Engine::onOutError(oboe::Result r) {
     LOGE("output stream lost (%s); reopening", oboe::convertToText(r));
     std::lock_guard<std::mutex> g(streamMu_);
     out_.reset();
-    if (!openOutput()) { outStarted_ = false; mixer_->setRunning(false); return; }
+    if (!openOutput(outLowLatency_)) { outStarted_ = false; mixer_->setRunning(false); return; }
     if (outStarted_) out_->requestStart();
 }
 
@@ -241,7 +267,8 @@ oboe::Result Engine::openInput() {
             ->setFormatConversionAllowed(true)
             ->setChannelConversionAllowed(true)
             ->setInputPreset(preset)
-            ->setDataCallback(inCb_);
+            ->setDataCallback(inCb_)
+            ->setErrorCallback(inCb_);
         return b.openStream(in_);
     };
     oboe::Result r = open(oboe::InputPreset::Unprocessed);
@@ -250,7 +277,9 @@ oboe::Result Engine::openInput() {
 }
 
 bool Engine::startRecord(const std::string& path, bool monitor) {
+    std::lock_guard<std::mutex> rg(recMu_);
     if (!mixer_ || recording_) return false;
+    inputLost_ = false; lostSeconds_ = 0.0;
     recRing_ = std::make_unique<SpscRing>((size_t)rate_ * 4);   // 4 s of headroom for the disk writer
     stopWriter_ = false; writerFailed_ = false; framesWritten_ = 0; dropped_ = 0; level_ = 0.f;
     setMonitor(monitor);
@@ -261,11 +290,12 @@ bool Engine::startRecord(const std::string& path, bool monitor) {
         if (r != oboe::Result::OK) { LOGE("open input failed: %s", oboe::convertToText(r)); in_.reset(); recRing_.reset(); return false; }
     }
 
-    // Round-trip latency: the take is heard late by (output + input) buffering, so trim that from its head.
-    double ms = latencyMs_.load();
-    int64_t skip = ms >= 0 ? (int64_t)(ms * rate_ / 1000.0)
-                           : (int64_t)in_->getBufferSizeInFrames() + (int64_t)(out_ ? out_->getBufferSizeInFrames() : 0);
-    writer_ = std::thread(&Engine::writerLoop, this, path, skip);
+    // Recording and monitoring get the shortest buffer (exclusive stream). Done before the writer thread starts, because
+    // resolveTrim() measures the output stream that is open then.
+    ensureOutputMode(true);
+    // Head trim is resolved on the writer thread once the streams report timestamps (see resolveTrim()).
+    trimFrames_ = 0;
+    writer_ = std::thread(&Engine::writerLoop, this, path);
 
     mixer_->seek(0);
     mixer_->prefetch();
@@ -274,12 +304,11 @@ bool Engine::startRecord(const std::string& path, bool monitor) {
     recording_ = true;
     startOutput();
     oboe::Result r = in_->requestStart();
-    if (r != oboe::Result::OK) { LOGE("start input: %s", oboe::convertToText(r)); stopRecord(); return false; }
+    if (r != oboe::Result::OK) { LOGE("start input: %s", oboe::convertToText(r)); finishRecordLocked(); return false; }
     return true;
 }
 
-double Engine::stopRecord() {
-    if (!recording_) return -1.0;
+double Engine::finishRecordLocked() {
     mixer_->setRecording(false);
     mixer_->setRunning(false);
     mixer_->seek(0);
@@ -298,46 +327,28 @@ double Engine::stopRecord() {
     return (double)framesWritten_.load() / rate_;
 }
 
-namespace {
-// Offline render of the live tracks to a stereo PCM16 WAV. `only` empty = the whole mix; otherwise just that track.
-// A stem is padded to the full mix length (the same total the mix uses), so stems line up with the mix in a DAW.
-// Uses a separate mixer, so the live transport is untouched.
-double renderOffline(Mixer& live, int rate, const std::string& only, const std::string& wavPath) {
-    live.resetFx();
-    const auto snap = live.snapshot();
-    Mixer full(rate);                                    // every track, so the total matches the mix exactly
-    for (auto& t : snap) full.setTrack(t);
-    const int64_t total = full.totalFrames();
-    if (total <= 0) return -1.0;
-    Mixer off(rate);
-    size_t picked = 0;
-    for (auto& t : snap) if (only.empty() || t->id == only) { off.setTrack(t); ++picked; }
-    if (picked == 0) return -1.0;
-    WavWriter w;
-    if (!w.open(wavPath, rate, 2)) return -1.0;
-    off.setRunning(true);
-    std::vector<float> buf(2 * 4096);
-    int64_t done = 0;
-    while (done < total) {
-        const int32_t n = (int32_t)std::min<int64_t>(4096, total - done);
-        off.render(buf.data(), n, nullptr);
-        if (!w.writeFloat(buf.data(), 2 * (size_t)n)) { w.close(); remove(wavPath.c_str()); live.resetFx(); return -1.0; }
-        done += n;
+double Engine::stopRecord() {
+    std::lock_guard<std::mutex> g(recMu_);
+    if (!recording_) {
+        // A lost input already finalised the take; hand its length to the caller once.
+        if (inputLost_.exchange(false)) return lostSeconds_.load();
+        return -1.0;
     }
-    w.close();
-    live.resetFx();
-    return (double)total / rate;
-}
-}  // namespace
-
-double Engine::exportMix(const std::string& wavPath) {
-    if (!mixer_) return -1.0;
-    return renderOffline(*mixer_, rate_, "", wavPath);
+    return finishRecordLocked();
 }
 
-double Engine::exportStem(const std::string& trackId, const std::string& wavPath) {
-    if (!mixer_ || trackId.empty()) return -1.0;
-    return renderOffline(*mixer_, rate_, trackId, wavPath);
+void Engine::onInError(oboe::AudioStream* s, oboe::Result r) {
+    if (shuttingDown_) return;
+    std::lock_guard<std::mutex> g(recMu_);
+    if (!recording_) return;
+    {   // ignore a late error from a stream that has already been replaced or closed on purpose
+        std::lock_guard<std::mutex> sg(streamMu_);
+        if (in_.get() != s) return;
+    }
+    LOGE("input stream lost mid-take (%s); finalising the recording", oboe::convertToText(r));
+    const double secs = finishRecordLocked();
+    lostSeconds_ = secs;
+    inputLost_ = true;       // recording_ is now false; Kotlin sees this flag and calls stopRecord() to collect the take
 }
 
 double Engine::calibrate() {
@@ -350,6 +361,7 @@ double Engine::calibrate() {
     probeNs_ = 0; calHit_ = false; calNoise_ = 0.f;
     calibrating_ = true;
     mixer_->setMonitor(false);
+    ensureOutputMode(true);               // the probe measures the low-latency path a take will use
     startOutput();
     if (in_->requestStart() != oboe::Result::OK) {
         calibrating_ = false;
@@ -383,10 +395,41 @@ double Engine::calibrate() {
     return med;
 }
 
-void Engine::writerLoop(std::string path, int64_t skip) {
+void Engine::resolveTrim() {
+    std::shared_ptr<oboe::AudioStream> o, i;
+    { std::lock_guard<std::mutex> g(streamMu_); o = out_; i = in_; }
+    TrimInput t;
+    t.rate = rate_;
+    t.calibratedMs = latencyMs_.load();
+    t.routeExtraMs = routeExtraMs_.load();
+    if (o) { t.outBufferFrames = o->getBufferSizeInFrames(); t.outBurstFrames = o->getFramesPerBurst(); }
+    if (i) { t.inBufferFrames = i->getBufferSizeInFrames(); t.inBurstFrames = i->getFramesPerBurst(); }
+    if (t.calibratedMs < 0.0 && o && i) {
+        // Timestamps only exist once both streams run; sample a few times and take the median, give up after ~500 ms.
+        std::vector<double> om, im;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (std::chrono::steady_clock::now() < deadline && !stopWriter_.load() && (om.size() < 5 || im.size() < 5)) {
+            auto ro = o->calculateLatencyMillis();
+            auto ri = i->calculateLatencyMillis();
+            if (ro.error() == oboe::Result::OK && plausibleLatencyMs(ro.value()) && om.size() < 5) om.push_back(ro.value());
+            if (ri.error() == oboe::Result::OK && plausibleLatencyMs(ri.value()) && im.size() < 5) im.push_back(ri.value());
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        }
+        auto med = [](std::vector<double>& v) { if (v.size() < 3) return -1.0; std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
+        t.outMeasuredMs = med(om); t.inMeasuredMs = med(im);
+    }
+    const TrimResult r = estimateTrim(t);
+    lastTrimMs_.store(r.ms);
+    trimFrames_.store(trimFrames(r.ms, rate_), std::memory_order_relaxed);
+    LOGI("record trim %.1f ms (%s, route extra %.0f ms)", r.ms, r.calibrated ? "calibrated" : r.measured ? "stream timestamps" : "buffer estimate", t.routeExtraMs);
+}
+
+void Engine::writerLoop(std::string path) {
     WavWriter w;
     bool ok = w.open(path, rate_, 1);
     if (!ok) writerFailed_ = true;
+    resolveTrim();
+    int64_t skip = trimFrames_.load(std::memory_order_relaxed);
     std::vector<float> buf(4096);
     for (;;) {
         size_t n = recRing_->read(buf.data(), buf.size());

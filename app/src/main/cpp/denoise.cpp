@@ -1,12 +1,28 @@
 // Native spectral denoise + automatic repair stages (web Auto Clean parity work).
-// Offline, per channel, float in/out. No allocation inside the per-sample loops; memory is O(FFT size) except the output copy.
+// Offline, float in/out. Denoise runs all channels in lockstep with one shared gain (stereo image stays put); no allocation inside the per-sample loops.
 #include "vocal.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 
 namespace onion {
+
+// ---- cancellation and progress for the long offline stages (see vocal.h) ----
+namespace {
+std::atomic<bool> g_cancel{false};
+std::atomic<float> g_progress{-1.f}, g_pBase{0.f}, g_pSpan{1.f};
+}
+void vocalCancel(bool on) { g_cancel.store(on, std::memory_order_relaxed); }
+bool vocalCancelled() { return g_cancel.load(std::memory_order_relaxed); }
+void vocalCheckCancel() { if (vocalCancelled()) throw VocalCancelled(); }
+void vocalProgressReset() { g_progress.store(-1.f, std::memory_order_relaxed); g_pBase.store(0.f); g_pSpan.store(1.f); }
+float vocalProgress() { return g_progress.load(std::memory_order_relaxed); }
+void vocalReportProgress(float frac) { g_progress.store(g_pBase.load() + g_pSpan.load() * std::min(1.f, std::max(0.f, frac)), std::memory_order_relaxed); }
+VocalProgressWindow::VocalProgressWindow(float a, float b) : ob(g_pBase.load()), os(g_pSpan.load()) { g_pBase.store(ob + os * a); g_pSpan.store(os * (b - a)); }
+VocalProgressWindow::~VocalProgressWindow() { g_pBase.store(ob); g_pSpan.store(os); }
+
 namespace {
 constexpr double PI = 3.14159265358979323846;
 inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -51,47 +67,129 @@ struct BQ {
 
 void finite(std::vector<float>& x) { for (auto& v : x) if (!std::isfinite(v)) v = 0.f; }
 
-// ---- spectral denoise of one channel ----
-std::vector<float> denoiseOne(const std::vector<float>& x, int sr, float strength) {
-    const size_t n = x.size();
+// ---- spectral denoise: all channels in lockstep, ONE Wiener gain per bin shared by every channel ----
+// Linking the gain keeps the stereo image fixed: independent per-channel gains react to each side's own noise and make
+// the image bubble. The gain is computed from the channel-mean power against the channel-mean noise PSD.
+//
+// Noise profile, two modes:
+//  * gap mode (the take has real silence between phrases): mean power of the quietest frames, as before, but only frames
+//    close to the floor are used, so a few quiet speech frames cannot leak into the profile.
+//  * continuous mode (no real gap, e.g. a rap verse or a sung line with no pauses): the quietest 15% of frames are quiet
+//    SPEECH, and using them as "noise" hollows the voice out. Instead the profile is a minimum-statistics floor (per-bin
+//    minimum of smoothed power over ~3 s windows, bias-corrected), the adaptive gap tracking is switched off and the
+//    effective strength and floor depth are capped, so an uncertain profile can only ever do a gentle clean-up.
+constexpr float kContinuousMaxStrength = 0.4f;   // strength cap when no real noise-only gap was found
+constexpr float kMinStatsBias = 2.2f;            // min of a smoothed periodogram under-reads the mean noise power by about this factor
+
+Chan denoiseLinked(const Chan& in, int sr, float strength) {
+    const int C = (int)in.size();
+    if (C == 0) return in;
+    size_t n = in[0].size(); for (const auto& c : in) n = std::min(n, c.size());
     int N = 512; while (N < sr * 0.032 && N < 8192) N <<= 1;
     const int hop = N / 4, bins = N / 2 + 1;
-    if (n < (size_t)N * 2) return x;
+    if (n < (size_t)N * 2) return in;
     Fft fft(N);
     std::vector<float> win(N); for (int i = 0; i < N; i++) win[i] = std::sqrt(0.5f - 0.5f * std::cos(2 * PI * i / N));
     const size_t pad = (size_t)N, total = n + 2 * pad;
-    std::vector<float> p(total, 0.f); std::copy(x.begin(), x.end(), p.begin() + pad);
     const size_t frames = (total - N) / hop + 1;
-    std::vector<std::complex<float>> buf(N);
-    auto analyse = [&](size_t f) { const float* s = &p[f * hop]; for (int i = 0; i < N; i++) buf[i] = {s[i] * win[i], 0.f}; fft.run(buf.data(), false); };
+    std::vector<std::vector<std::complex<float>>> buf(C, std::vector<std::complex<float>>(N));
+    // Frames are read straight from the input with implicit zero padding (N samples each side): no padded copy of every channel.
+    auto analyse = [&](size_t f) {
+        const size_t start = f * hop;
+        const bool inside = start >= pad && start + N <= pad + n;
+        for (int c = 0; c < C; c++) {
+            const float* src = in[c].data();
+            for (int i = 0; i < N; i++) {
+                const size_t pos = start + i;
+                const float v = inside ? src[pos - pad] : (pos >= pad && pos < pad + n ? src[pos - pad] : 0.f);
+                buf[c][i] = {v * win[i], 0.f};
+            }
+            fft.run(buf[c].data(), false);
+        }
+    };
+    std::vector<float> pw(bins);
+    auto meanPower = [&](int k) { float s = 0; for (int c = 0; c < C; c++) s += std::norm(buf[c][k]); return s / (float)C; };
+    auto fillPower = [&]() { for (int k = 0; k < bins; k++) pw[k] = meanPower(k); };
 
-    // pass 1: frame energy over the voice band (80 Hz - 8 kHz)
+    // pass 1: frame energy over the voice band (80 Hz - 8 kHz), channel mean. The continuous-mode noise floor tracker rides along on
+    // the same FFT (it needs the identical power spectra), so a take without gaps is analysed twice in full rather than three times.
     const int k0 = std::max(1, (int)(80.0 * N / sr)), k1 = std::min(bins - 1, (int)(8000.0 * N / sr));
+    const size_t sub = std::max<size_t>(8, (size_t)(0.8 * sr / hop));   // sub-window ~0.8 s; the floor is the min of the last 4 of them (~3 s)
+    const size_t warm = std::min(frames, sub * 4);                       // pre-roll over the first ~3 s so the opening frames aren't judged by a tracker that has only seen speech
+    std::vector<double> trackAcc(bins, 0.0);
+    std::vector<float> ps(bins, 0.f), actMin(bins, 0.f); std::vector<std::vector<float>> hist(4, std::vector<float>(bins, 0.f)); size_t histN = 0, inSub = 0; bool init = false;
+    auto track = [&](const float* p, bool collect) {
+        for (int k = 0; k < bins; k++) {
+            const float v = p[k];
+            ps[k] = init ? 0.8f * ps[k] + 0.2f * v : v;
+            actMin[k] = (init && inSub > 0) ? std::min(actMin[k], ps[k]) : ps[k];
+        }
+        init = true;
+        if (++inSub >= sub) { hist[histN++ % 4] = actMin; inSub = 0; }
+        if (collect) for (int k = 0; k < bins; k++) { float m = actMin[k]; for (size_t h = 0; h < std::min<size_t>(histN, 4); h++) m = std::min(m, hist[h][k]); trackAcc[k] += (double)m * kMinStatsBias; }
+    };
+    std::vector<float> warmPw; warmPw.reserve(warm * bins);              // the pre-roll frames are replayed once, with collection on, as the original two-loop version did
     std::vector<float> fe(frames);
-    for (size_t f = 0; f < frames; f++) { analyse(f); double e = 0; for (int k = k0; k <= k1; k++) e += std::norm(buf[k]); fe[f] = (float)e; }
+    for (size_t f = 0; f < frames; f++) {
+        if ((f & 15) == 0) { vocalCheckCancel(); vocalReportProgress(0.45f * (float)f / (float)frames); }
+        analyse(f); fillPower();
+        double e = 0; for (int k = k0; k <= k1; k++) e += pw[k]; fe[f] = (float)e;
+        if (f < warm) {
+            warmPw.insert(warmPw.end(), pw.begin(), pw.end());
+            track(pw.data(), false);
+            if (f + 1 == warm) for (size_t r = 0; r < warm; r++) track(&warmPw[r * bins], true);
+        } else track(pw.data(), true);
+    }
+    warmPw = std::vector<float>();
     std::vector<float> sorted = fe; std::sort(sorted.begin(), sorted.end());
-    const float lo = sorted[(size_t)(sorted.size() * 0.02)], cut = std::max(sorted[(size_t)(sorted.size() * 0.15)], lo * 1.0001f);
-    // pass 2: noise PSD = mean power of the quietest frames (at least 8), smoothed across bins
-    std::vector<double> acc(bins, 0.0); int used = 0;
-    for (size_t f = 0; f < frames; f++) if (fe[f] <= cut) { analyse(f); for (int k = 0; k < bins; k++) acc[k] += std::norm(buf[k]); used++; }
-    if (used < 8) { for (size_t f = 0; f < frames && used < 8; f++) if (fe[f] > cut && fe[f] <= sorted[std::min(sorted.size() - 1, (size_t)(sorted.size() * 0.3))]) { analyse(f); for (int k = 0; k < bins; k++) acc[k] += std::norm(buf[k]); used++; } }
-    if (used == 0) return x;
+    if (sorted.back() < 1e-9f) return in;   // digital silence: nothing to clean
+    const float lo = std::max(sorted[(size_t)(sorted.size() * 0.02)], 1e-12f), p15 = sorted[(size_t)(sorted.size() * 0.15)], p85 = sorted[(size_t)(sorted.size() * 0.85)];
+    const float cut = std::max(std::min(p15, lo * 4.f), lo * 1.0001f);   // frames within ~6 dB of the floor
+    int used = 0, run = 0, longest = 0;
+    for (size_t f = 0; f < frames; f++) { if (fe[f] <= cut) { used++; longest = std::max(longest, ++run); } else run = 0; }
+    // A real gap: enough floor-level frames, at least ~65 ms of them in a row, and a clear (>~10 dB) step up to the speech level.
+    const bool hasGaps = used >= 12 && longest >= 6 && p85 >= lo * 12.f;
+
+    // pass 2: noise PSD
+    std::vector<double> acc(bins, 0.0); double accN = 0;
+    if (hasGaps) {
+        size_t done = 0;
+        for (size_t f = 0; f < frames; f++) if (fe[f] <= cut) {
+            if ((++done & 15) == 0) vocalCheckCancel();
+            analyse(f); for (int k = 0; k < bins; k++) acc[k] += meanPower(k); accN += 1;
+        }
+    } else {
+        acc = trackAcc;
+        accN = (double)frames;
+    }
+    vocalReportProgress(0.5f);
+    if (accN <= 0) return in;
+    std::vector<float> est(bins); for (int k = 0; k < bins; k++) est[k] = (float)(acc[k] / accN);
+    if (!hasGaps) {
+        // A steady voiced harmonic never leaves its bin, so a per-bin time minimum reads it as noise. Noise is smooth across
+        // frequency and harmonics are peaky: take the lower envelope over ~±300 Hz so only the valleys between harmonics count.
+        const int W = std::max(3, (int)std::ceil(300.0 * N / sr)); std::vector<float> low(bins);
+        for (int k = 0; k < bins; k++) { float m = est[k]; for (int j = std::max(0, k - W); j <= std::min(bins - 1, k + W); j++) m = std::min(m, est[j]); low[k] = m; }
+        est = low;
+    }
     std::vector<float> noise(bins);
-    for (int k = 0; k < bins; k++) { double s = 0; int c = 0; for (int j = std::max(0, k - 2); j <= std::min(bins - 1, k + 2); j++) { s += acc[j]; c++; } noise[k] = (float)(s / c / used) + 1e-12f; }
+    for (int k = 0; k < bins; k++) { double s = 0; int c = 0; for (int j = std::max(0, k - 2); j <= std::min(bins - 1, k + 2); j++) { s += est[j]; c++; } noise[k] = (float)(s / c) + 1e-12f; }
     const float quietE = (float)([&] { double s = 0; for (int k = k0; k <= k1; k++) s += noise[k]; return s; }());
 
-    // pass 3: decision-directed Wiener gain, oversubtraction + floor scaled by strength, adaptive noise tracking in speech gaps
-    strength = clamp01(strength);
+    // pass 3: decision-directed Wiener gain (shared), oversubtraction + floor scaled by strength, adaptive noise tracking in speech gaps (gap mode only)
+    strength = clamp01(strength); if (!hasGaps) strength = std::min(strength, kContinuousMaxStrength);
     const float floorG = dbToLin(-(9.f + 21.f * strength)), expo = 1.f + 1.4f * strength, ddA = 0.93f;
-    std::vector<float> prevClean(bins, 0.f), prevGain(bins, 1.f), gain(bins), out(total, 0.f), nz = noise;
+    std::vector<float> prevClean(bins, 0.f), prevGain(bins, 1.f), gain(bins), nz = noise;
+    std::vector<std::vector<float>> out(C, std::vector<float>(total, 0.f));
     for (size_t f = 0; f < frames; f++) {
-        analyse(f);
-        double e = 0; for (int k = k0; k <= k1; k++) e += std::norm(buf[k]);
-        const bool gap = e < quietE * 2.5;
+        if ((f & 15) == 0) { vocalCheckCancel(); vocalReportProgress(0.5f + 0.5f * (float)f / (float)frames); }
+        analyse(f); fillPower();
+        double e = 0; for (int k = k0; k <= k1; k++) e += pw[k];
+        const bool gap = hasGaps && e < quietE * 2.5;
         for (int k = 0; k < bins; k++) {
-            const float pw = std::norm(buf[k]);
-            if (gap) nz[k] = 0.97f * nz[k] + 0.03f * std::max(pw, noise[k] * 0.25f);
-            const float nk = std::max(nz[k], 1e-12f), post = pw / nk;
+            const float pwk = pw[k];
+            if (gap) nz[k] = 0.97f * nz[k] + 0.03f * std::max(pwk, noise[k] * 0.25f);
+            const float nk = std::max(nz[k], 1e-12f), post = pwk / nk;
             const float xi = ddA * (prevClean[k] / nk) + (1 - ddA) * std::max(post - 1.f, 0.f);
             gain[k] = std::max(floorG, std::pow(xi / (1.f + xi), expo));
         }
@@ -100,14 +198,19 @@ std::vector<float> denoiseOne(const std::vector<float>& x, int sr, float strengt
             const float g = s > prevGain[k] ? prevGain[k] + (s - prevGain[k]) * 0.7f : prevGain[k] + (s - prevGain[k]) * 0.45f;
             prevGain[k] = g;
         }
-        for (int k = 0; k < bins; k++) { buf[k] *= prevGain[k]; prevClean[k] = std::norm(buf[k]); }
-        for (int k = 1; k < N / 2; k++) buf[N - k] = std::conj(buf[k]);
-        buf[0] = {buf[0].real(), 0.f}; buf[N / 2] = {buf[N / 2].real(), 0.f};
-        fft.run(buf.data(), true);
-        float* o = &out[f * hop]; for (int i = 0; i < N; i++) o[i] += buf[i].real() / N * win[i];
+        for (int k = 0; k < bins; k++) prevClean[k] = pw[k] * prevGain[k] * prevGain[k];
+        for (int c = 0; c < C; c++) {
+            auto& b = buf[c];
+            for (int k = 0; k < bins; k++) b[k] *= prevGain[k];
+            for (int k = 1; k < N / 2; k++) b[N - k] = std::conj(b[k]);
+            b[0] = {b[0].real(), 0.f}; b[N / 2] = {b[N / 2].real(), 0.f};
+            fft.run(b.data(), true);
+            float* o = &out[c][f * hop]; for (int i = 0; i < N; i++) o[i] += b[i].real() / N * win[i];
+        }
     }
     // analysis and synthesis both use sqrt(Hann), so overlap-added power is Hann; at 75% overlap that sums to 2.
-    std::vector<float> y(n); for (size_t i = 0; i < n; i++) y[i] = out[pad + i] * 0.5f;
+    Chan y(C, std::vector<float>(n));
+    for (int c = 0; c < C; c++) for (size_t i = 0; i < n; i++) y[c][i] = out[c][pad + i] * 0.5f;
     return y;
 }
 
@@ -157,7 +260,12 @@ void repairInPlace(Chan& ch, int sr, float amount) {
             c[i] = (float)(c[i] - l2 * (1.0 - g));
         }
     }
-    // breath: quiet, noisy (high HF share) 20 ms frames are lowered by up to ~9 dB
+    // breath: long, quiet, noisy stretches are lowered by up to ~9 dB. Soft unvoiced consonants (s, f, t, th) look the same
+    // frame by frame (quiet, noisy, HF-heavy), so a frame is only breath if the STRETCH it belongs to is breath-shaped:
+    //  * very bright frames (HF share >= kFricativeHf) are fricatives, never touched;
+    //  * a run must last >= kMinBreathFrames (~100 ms): consonants are shorter, breaths are not;
+    //  * a run's ends that sit within ~80 ms of speech (or a fricative) are trimmed by 3 frames (~60 ms): a consonant fused to a vowel is not breath;
+    //  * depth ramps in with run length, so a borderline 100 ms run gets a light touch and a 250 ms+ breath the full amount.
     const size_t win = std::max<size_t>(64, (size_t)(sr * 0.02)); const size_t frames = n / win; if (frames < 8) return;
     std::vector<float> rms(frames), hf(frames); const double hpA = std::exp(-2 * PI * 4000 / sr);
     std::vector<double> px(ch.size(), 0.0), py(ch.size(), 0.0);
@@ -168,9 +276,24 @@ void repairInPlace(Chan& ch, int sr, float amount) {
     }
     std::vector<float> s = rms; std::sort(s.begin(), s.end());
     const float speech = s[(size_t)(s.size() * 0.8)], floorV = s[(size_t)(s.size() * 0.1)];
+    constexpr float kFricativeHf = 0.72f; constexpr size_t kMinBreathFrames = 5, kTrimFrames = 3, kNearFrames = 4;
+    auto cand = [&](size_t f) { return rms[f] < speech * 0.3f && rms[f] > floorV * 1.6f && hf[f] > 0.35f && hf[f] < kFricativeHf; };
+    auto touchesSpeech = [&](size_t f) { return rms[f] >= speech * 0.3f || (hf[f] >= kFricativeHf && rms[f] > floorV * 1.6f); };
     std::vector<float> tgt(frames, 1.f);
-    for (size_t f = 0; f < frames; f++) if (rms[f] < speech * 0.3f && rms[f] > floorV * 1.6f && hf[f] > 0.35f) tgt[f] = dbToLin(-9.f * amount);
-    const double up = 1 - std::exp(-1.0 / (sr * 0.04)), dn = 1 - std::exp(-1.0 / (sr * 0.012)); double g = 1;
+    for (size_t f = 0; f < frames;) {
+        if (!cand(f)) { f++; continue; }
+        size_t a = f; while (f < frames && cand(f)) f++;
+        size_t b = f;
+        // "touching" looks ~80 ms out, not just at the next frame: a vowel's decay falls below the speech threshold well before the consonant starts
+        bool before = false, after = false;
+        for (size_t j = 1; j <= kNearFrames; j++) { if (a >= j && touchesSpeech(a - j)) before = true; if (b + j - 1 < frames && touchesSpeech(b + j - 1)) after = true; }
+        if (before) a += kTrimFrames;
+        if (after) b = b > kTrimFrames ? b - kTrimFrames : 0;
+        if (b <= a || b - a < kMinBreathFrames) continue;
+        const float depth = std::min(1.f, (float)(b - a - 3) / 6.f);
+        for (size_t k = a; k < b; k++) tgt[k] = dbToLin(-9.f * amount * depth);
+    }
+    const double up = 1 - std::exp(-1.0 / (sr * 0.04)), dn = 1 - std::exp(-1.0 / (sr * 0.02)); double g = 1;
     for (size_t i = 0; i < n; i++) {
         const double t = tgt[std::min(frames - 1, i / win)]; g += (t - g) * (t < g ? dn : up);
         for (auto& c : ch) c[i] = (float)(c[i] * g);
@@ -202,10 +325,12 @@ void removeDc(Chan& ch) { for (auto& c : ch) { double m = 0; for (float v : c) m
 }  // namespace
 
 Chan spectralDenoise(const Chan& in, int sr, float strength) {
-    Chan out; for (auto& c : in) { auto y = denoiseOne(c, sr, strength); finite(y); out.push_back(std::move(y)); } return out;
+    Chan out = denoiseLinked(in, sr, strength); for (auto& c : out) finite(c); return out;
 }
 Chan declipVocal(const Chan& in, int sr) { Chan out = in; for (auto& c : out) declipOne(c, sr); return out; }
 Chan repairVocal(const Chan& in, int sr, float amount) { Chan out = in; repairInPlace(out, sr, amount); return out; }
+/** Repair Take in one float pass: de-clip every channel, then plosive + breath control. No 16-bit requantising between the two. */
+Chan repairTakeChain(const Chan& in, int sr, float amount) { Chan out = in; for (auto& c : out) declipOne(c, sr); repairInPlace(out, sr, amount); return out; }
 Chan steadyLevel(const Chan& in, int sr, float amount) { Chan out = in; steadyInPlace(out, sr, amount, 0.15f); softCeiling(out, 0.89f); return out; }
 
 /** Phone-microphone correction: rumble/handling cut, proximity-box and harsh-presence dips, air restore for rolled-off MEMS mics. */
@@ -222,7 +347,9 @@ Chan phoneVocal(const Chan& in, int sr, float amount) {
 Chan autoCleanChain(const Chan& in, int sr, float denoise, float phone, float loud) {
     Chan ch = in; removeDc(ch);
     for (auto& c : ch) declipOne(c, sr);
-    ch = spectralDenoise(ch, sr, denoise);
+    vocalCheckCancel();
+    { VocalProgressWindow w(0.f, 0.92f); ch = spectralDenoise(ch, sr, denoise); }   // the denoise is nearly all the time
+    vocalCheckCancel(); vocalReportProgress(0.92f);
     repairInPlace(ch, sr, 0.75f);
     if (phone > 0) ch = phoneVocal(ch, sr, phone);
     steadyInPlace(ch, sr, 0.85f, 0.13f + 0.05f * clamp01(loud));
