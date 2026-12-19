@@ -88,6 +88,16 @@ class PreviewPlayer(private val ctx: Context) {
         }
     }
 
+    /** True while a file is loaded (playing or paused). */
+    val loaded: Boolean get() = player != null
+    val isPlaying: Boolean get() = runCatching { player?.isPlaying == true }.getOrDefault(false)
+    val positionMs: Int get() = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
+    val durationMs: Int get() = runCatching { player?.duration ?: 0 }.getOrDefault(0).coerceAtLeast(0)
+    fun pause() { runCatching { player?.pause() } }
+    /** Resumes a paused file; false when nothing is loaded. */
+    fun resume(): Boolean = runCatching { player?.start() != null }.getOrDefault(false)
+    fun seekTo(ms: Int) { runCatching { player?.seekTo(ms.coerceIn(0, durationMs)) } }
+
     fun stop() {
         val mp = player
         player = null

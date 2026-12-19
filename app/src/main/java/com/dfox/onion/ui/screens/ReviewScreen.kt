@@ -33,7 +33,7 @@ import com.dfox.onion.ui.theme.OnionColors as C
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -> Unit) {
+fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -> Unit, onListen: (String) -> Unit = {}) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     DisposableEffect(id) { onDispose { vm.stopPreview() } }
     val p = ui.projects.firstOrNull { it.id == id }
@@ -88,6 +88,7 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
                             when (job.state) {
                                 JobState.Queued -> TextButton(onClick = { vm.cancelExport(job.id) }) { Text("Cancel") }
                                 JobState.Ready -> {
+                                    if (job.file != null) TextButton(onClick = { onListen(job.id) }) { Text("Listen") }
                                     if (job.savedUri != null && !job.stems) TextButton(onClick = { vm.openSaved(job.id) }) { Text("Open") }
                                     TextButton(onClick = { vm.shareJob(job.id) }) { Text("Share") }
                                 }

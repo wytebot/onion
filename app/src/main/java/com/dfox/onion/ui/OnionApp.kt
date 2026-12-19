@@ -28,6 +28,7 @@ object Routes {
     const val Fx = "fx/{id}"
     const val Saved = "saved/{id}"
     const val Review = "review/{id}"
+    const val Result = "result/{jobId}"
     const val Pro = "pro"
     const val Settings = "settings"
     const val Help = "help"
@@ -37,6 +38,7 @@ object Routes {
     fun fx(id: String) = "fx/$id"
     fun saved(id: String) = "saved/$id"
     fun review(id: String) = "review/$id"
+    fun result(jobId: String) = "result/$jobId"
 }
 
 @Composable
@@ -51,6 +53,13 @@ fun OnionApp(vm: OnionViewModel) {
     }
 
     fun go(route: String) { nav.navigate(route) { launchSingleTop = true } }
+
+    val finishedExport by vm.exportResult.collectAsStateWithLifecycle()
+    LaunchedEffect(finishedExport) {
+        val job = finishedExport ?: return@LaunchedEffect
+        vm.consumeExportResult()
+        go(Routes.result(job))
+    }
 
     val link by vm.deepLink.collectAsStateWithLifecycle()
     LaunchedEffect(link, ui.loaded) {
@@ -84,7 +93,12 @@ fun OnionApp(vm: OnionViewModel) {
                 SavedSettingsScreen(vm, id, onBack = { nav.popBackStack() }, onOpenStudio = { go(Routes.studio(id)) })
             }
             composable(Routes.Review, listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                ReviewScreen(vm, e.arguments!!.getString("id")!!, onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) })
+                ReviewScreen(vm, e.arguments!!.getString("id")!!, onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) },
+                    onListen = { go(Routes.result(it)) })
+            }
+            composable(Routes.Result, listOf(navArgument("jobId") { type = NavType.StringType })) { e ->
+                ExportResultScreen(vm, e.arguments!!.getString("jobId")!!, onBack = { nav.popBackStack() },
+                    onDone = { nav.popBackStack(Routes.Library, false) })
             }
             composable(Routes.Pro) { ProScreen(vm, onBack = { nav.popBackStack() }) }
             composable(Routes.Settings) { SettingsScreen(vm, onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) }, onHelp = { go(Routes.Help) }, onLegal = { go(Routes.Legal) }) }

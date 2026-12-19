@@ -85,6 +85,8 @@ data class UiState(
     val processingDetail: String? = null,
     /** True when the work keeps going without the popup (an export), so the popup may offer "Continue in background". */
     val processingBackgroundable: Boolean = false,
+    /** The export-result page is playing the finished file. */
+    val resultPlaying: Boolean = false,
 )
 
 /** Auto Clean's key-aware tuning step. Strength is on autoTune's 0..100 scale (native divides by 100). */
@@ -779,6 +781,53 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun openFromLink(projectId: String) { _deepLink.value = projectId }
     fun consumeDeepLink() { _deepLink.value = null }
 
+    // ---------- export result (listen + actions) ----------
+    private val _exportResult = MutableStateFlow<String?>(null)
+    /** Id of a just-finished export the app should open the result page for. */
+    val exportResult: StateFlow<String?> = _exportResult
+    fun consumeExportResult() { _exportResult.value = null }
+
+    private val resultPlayer = PreviewPlayer(app).apply {
+        onFinished = { _ui.update { it.copy(resultPlaying = false) } }
+        onFocusLost = { _ui.update { it.copy(resultPlaying = false) } }
+    }
+    private fun resultFile(jobId: String): File? =
+        ExportHub.jobs.value.firstOrNull { it.id == jobId && it.state == JobState.Ready && !it.stems }?.file?.let { File(it) }?.takeIf { it.isFile }
+
+    /** Play / pause / replay the finished export. */
+    fun toggleResult(jobId: String) {
+        when {
+            resultPlayer.isPlaying -> { resultPlayer.pause(); _ui.update { it.copy(resultPlaying = false) } }
+            resultPlayer.loaded && resultPlayer.resume() -> _ui.update { it.copy(resultPlaying = true) }
+            else -> {
+                val f = resultFile(jobId) ?: run { notify("That export file is gone. Export again."); return }
+                stopPreview()
+                val started = resultPlayer.play(f)
+                _ui.update { it.copy(resultPlaying = started) }
+                if (!started) notify("Couldn't play the exported file")
+            }
+        }
+    }
+    fun seekResult(ms: Int) = resultPlayer.seekTo(ms)
+    fun resultPositionMs(): Int = resultPlayer.positionMs
+    fun resultDurationMs(): Int = resultPlayer.durationMs
+    fun stopResult() { resultPlayer.stop(); _ui.update { it.copy(resultPlaying = false) } }
+
+    /** Copies a finished export to a location the user picked. */
+    fun saveJobTo(jobId: String, uri: Uri) {
+        val f = ExportHub.jobs.value.firstOrNull { it.id == jobId }?.file?.let { File(it) }?.takeIf { it.isFile }
+        if (f == null) { notify("That export file is gone. Export again."); return }
+        viewModelScope.launch {
+            showProcessing("Saving to your device…", f.name)
+            val copied = try {
+                withContext(Dispatchers.IO) {
+                    runCatching { getApplication<Application>().contentResolver.openOutputStream(uri, "w")?.use { out -> f.inputStream().use { it.copyTo(out) } } ?: error("No output stream") }.isSuccess
+                }
+            } finally { hideProcessing() }
+            notify(if (copied) "Saved ${f.name} to your device" else "Couldn't save to that location. Try another folder, or share it.")
+        }
+    }
+
     fun cancelExport(jobId: String) = ExportHub.cancelQueued(jobId)
 
     fun removeExport(jobId: String) = ExportHub.removeFinished(jobId)
@@ -812,7 +861,11 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         watchedExportJob?.let { wid ->
             val w = jobs.firstOrNull { it.id == wid }
             when {
-                w == null || !w.active -> hideProcessing()   // finished (Ready/Failed) or removed
+                w == null || !w.active -> {   // finished (Ready/Failed) or removed
+                    hideProcessing()
+                    // Opens the listen-and-share page for a successful export the user was waiting on.
+                    if (w != null && w.state == JobState.Ready && w.file != null) _exportResult.value = w.id
+                }
                 w.state == JobState.Rendering -> _ui.update { it.copy(processingDetail = "Rendering and encoding") }
                 else -> Unit
             }
@@ -1181,6 +1234,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         if (pending.isNotEmpty()) flushScope.launch { pending.forEach { p -> runCatching { store.save(p) } } }
         audioManager.unregisterAudioDeviceCallback(deviceCb)
         previewPlayer.release()
+        resultPlayer.release()
         session.release()
         engine.stop()   // the engine and any running export belong to the app and keep going
     }
