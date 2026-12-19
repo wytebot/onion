@@ -295,6 +295,23 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSolo(pid: String, tid: String) = editTrack(pid, tid) { it.copy(solo = !it.solo) }
     fun setOffset(pid: String, tid: String, ms: Int) = editTrack(pid, tid) { it.copy(offsetMs = ms.coerceIn(-2000, 2000)) }
     fun nudgeOffset(pid: String, tid: String, deltaMs: Int) = editTrack(pid, tid) { it.copy(offsetMs = (it.offsetMs + deltaMs).coerceIn(-2000, 2000)) }
+    /** Timeline move (lift-and-drag, Snap to start, Time Shift): one undo step, any position on the timeline. */
+    fun setClipOffset(pid: String, tid: String, ms: Int) = editTrack(pid, tid) { it.copy(offsetMs = ms.coerceIn(-2000, 600_000)) }
+    /** Timeline crop: trim in/out and the matching start position change together, so the audio stays where it was. One undo step. */
+    fun cropClip(pid: String, tid: String, trimStartMs: Int, trimEndMs: Int, offsetMs: Int) = editTrack(pid, tid) { t ->
+        val maxMs = (t.durationSec * 1000).toInt().coerceAtLeast(0)
+        val s = trimStartMs.coerceIn(0, maxMs)
+        val e = trimEndMs.coerceIn(0, (maxMs - s - 10).coerceAtLeast(0))
+        val avail = (maxMs - s - e).coerceAtLeast(0)
+        val fi = t.fadeInMs.coerceIn(0, avail)
+        t.copy(trimStartMs = s, trimEndMs = e, offsetMs = offsetMs.coerceIn(-2000, 600_000), fadeInMs = fi, fadeOutMs = t.fadeOutMs.coerceIn(0, (avail - fi).coerceAtLeast(0)))
+    }
+    /** Copy + Paste at playhead: a copy of the clip as a new layer starting at [atMs]. */
+    fun pasteTrackAt(pid: String, sourceTid: String, atMs: Int) = edit(pid, touch = true) { p ->
+        val t = p.tracks.firstOrNull { it.id == sourceTid } ?: return@edit p
+        p.copy(tracks = p.tracks + t.copy(id = uid(), name = "${t.name} copy", offsetMs = atMs.coerceIn(-2000, 600_000), createdAt = System.currentTimeMillis()))
+    }
+    fun playFromStart() { engine.seek(0f); engine.play() }
     /** Start one undoable gesture/edit session (used by continuous fade controls). */
     fun beginClipEditHistory(pid: String) {
         val current = project(pid) ?: return
@@ -436,8 +453,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 val take = withContext(Dispatchers.IO) { engine.stopRecording() }
                 stoppingRecording = false
                 if (take.file == null) { notify("Nothing was recorded"); return@launch }
-                val n = (project(pid)?.tracks?.count { it.kind == TrackKind.Vocal } ?: 0) + 1
-                addTrack(pid, "Vocal $n", TrackKind.Vocal, take.durationSec, take.file)
+                commitTake(pid, take)
                 notify("Recording saved")
             }
         } else {
@@ -457,14 +473,24 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 else if (cancelRecordStart) {
                     cancelRecordStart = false
                     val take = withContext(Dispatchers.IO) { engine.stopRecording() }
-                    if (take.file != null) {
-                        val n = (project(pid)?.tracks?.count { it.kind == TrackKind.Vocal } ?: 0) + 1
-                        addTrack(pid, "Vocal $n", TrackKind.Vocal, take.durationSec, take.file)
-                    }
+                    if (take.file != null) commitTake(pid, take)
                     notify("Recording saved")
                 }
             }
         }
+    }
+    /** A finished take goes onto the armed layer (empty, or re-recorded; Undo brings the old take back), otherwise onto a new vocal layer. */
+    private fun commitTake(pid: String, take: com.dfox.onion.audio.RecordedTake) {
+        val file = take.file ?: return
+        val armed = _ui.value.armedTrackId
+        val target = project(pid)?.tracks?.firstOrNull { it.id == armed && it.kind != TrackKind.Beat }
+        if (target != null) {
+            editTrack(pid, target.id) { it.copy(audioFile = file, durationSec = take.durationSec, sourceFile = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList()) }
+            _ui.update { it.copy(armedTrackId = null, selectedTrackId = target.id) }
+            return
+        }
+        val n = (project(pid)?.tracks?.count { it.kind == TrackKind.Vocal } ?: 0) + 1
+        addTrack(pid, "Vocal $n", TrackKind.Vocal, take.durationSec, file)
     }
     /** Stop button / leaving the Studio: a running recording is finished and kept as a take, never silently dropped. */
     fun stopAll(pid: String) {
