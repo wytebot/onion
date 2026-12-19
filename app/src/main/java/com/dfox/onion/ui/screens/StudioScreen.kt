@@ -1,34 +1,48 @@
 package com.dfox.onion.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.*
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,8 +53,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dfox.onion.OnionViewModel
 import com.dfox.onion.data.*
 import com.dfox.onion.ui.components.*
+import com.dfox.onion.ui.studio.*
 import com.dfox.onion.ui.theme.OnionColors as C
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlin.math.abs
 
+private class ClipAnchor(val trackId: String, val rect: androidx.compose.ui.geometry.Rect?)
+
+private val ModeActiveBg = Color(0xFF37203A)
+private val ModeActiveFg = Color(0xFFCD71DB)
+
+/**
+ * The studio, laid out and driven like the web build: Lyrics/Studio switch up top, a mono time readout, the timeline
+ * (clips with real waveforms, a draggable playhead, long-press to move, handles to crop), the editing toolbar and the
+ * rounded recording dock with the effect icons underneath.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () -> Unit, onReview: () -> Unit, onSaved: () -> Unit) {
@@ -49,23 +77,57 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     val p = ui.projects.firstOrNull { it.id == id }
     if (p == null) { LaunchedEffect(Unit) { onBack() }; return }
     val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val prefs = remember { ctx.getSharedPreferences("onion_prefs", Context.MODE_PRIVATE) }
+
+    var lyricsMode by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var meterOpen by remember { mutableStateOf(prefs.getBoolean("studio_meters", false)) }
+    var mixerOpen by remember { mutableStateOf(false) }
+    var cropMode by remember(id) { mutableStateOf(false) }
+    var dpPerSec by rememberSaveable { mutableFloatStateOf(52f) }
+    var gridOn by remember { mutableStateOf(prefs.getBoolean("studio_grid", false)) }
+    var snapOn by remember { mutableStateOf(prefs.getBoolean("studio_snap", false)) }
+    var clipMenu by remember { mutableStateOf<ClipAnchor?>(null) }
+    var fadeTool by remember { mutableStateOf<ClipAnchor?>(null) }
+    var shiftTrackId by remember { mutableStateOf<String?>(null) }
+    var fxSheetKey by remember { mutableStateOf<String?>(null) }
+    var clipboardId by remember { mutableStateOf<String?>(null) }
     var trackMenu by remember { mutableStateOf<Track?>(null) }
-    var fadeTrack by remember { mutableStateOf<Track?>(null) }
+    var renameTrack by remember { mutableStateOf<Track?>(null) }
+    var removeTrack by remember { mutableStateOf<Track?>(null) }
     var showPolish by remember { mutableStateOf(false) }
     var showChoir by remember { mutableStateOf(false) }
     var autoToolsOpen by remember { mutableStateOf(false) }
-    fun voiceTrack(): Track? = p?.tracks?.firstOrNull { it.id == ui.selectedTrackId && it.kind != TrackKind.Beat } ?: p?.tracks?.firstOrNull { it.kind == TrackKind.Vocal && it.audioFile != null }
-    var renameTrack by remember { mutableStateOf<Track?>(null) }
-    var removeTrack by remember { mutableStateOf<Track?>(null) }
-    var settingsOpen by remember { mutableStateOf(false) }
-    var volumePanelOpen by remember { mutableStateOf(false) }
-    var projectMenu by remember { mutableStateOf(false) }
-    var importAsBeat by remember { mutableStateOf(true) }
-    var timelineZoom by remember(id) { mutableFloatStateOf(1f) }
-    var cropMode by remember(id) { mutableStateOf(false) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    val hScroll = rememberScrollState()
+
+    val cur = p.tracks.firstOrNull { it.id == ui.selectedTrackId }
+    fun voiceTrack(): Track? = p.tracks.firstOrNull { it.id == ui.selectedTrackId && it.kind != TrackKind.Beat }
+        ?: p.tracks.firstOrNull { it.kind == TrackKind.Vocal && it.audioFile != null }
+    val hasTracks = p.tracks.any { it.audioFile != null }
+
+    // Live waveform while recording: the input level sampled about 30 times a second, drawn from where the take started.
+    val livePeaks = remember { mutableStateListOf<Float>() }
+    var recordFrom by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(eng.recording) {
+        livePeaks.clear()
+        if (eng.recording) {
+            recordFrom = vm.engineState.value.positionSec
+            while (true) { livePeaks.add(vm.engineState.value.inputLevel); delay(33) }
+        }
+    }
+    // Scrolling the timeline dismisses the clip menu, like the web build.
+    LaunchedEffect(clipMenu) {
+        if (clipMenu == null) return@LaunchedEffect
+        val s0 = hScroll.value
+        snapshotFlow { hScroll.value }.first { abs(it - s0) > 28 }
+        clipMenu = null
+    }
+    LaunchedEffect(eng.playing, eng.recording) { if (eng.playing || eng.recording) clipMenu = null }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) vm.importAudio(id, uri, importAsBeat)
+        if (uri != null) vm.importAudio(id, uri, true)
     }
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.toggleRecord(id) else vm.notify("Microphone permission is needed to record")
@@ -75,74 +137,175 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
         else micPerm.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        OnionTopBar(p.name, onBack = { vm.stopAll(id); onBack() }, actions = {
-            IconButton(onClick = { vm.undo(id) }, enabled = ui.canUndo) { Icon(Icons.Default.Undo, "Undo") }
-            IconButton(onClick = { vm.redo(id) }, enabled = ui.canRedo) { Icon(Icons.Default.Redo, "Redo") }
-            IconButton(onClick = { volumePanelOpen = true }) { Icon(Icons.Default.VolumeUp, "Track volumes and live monitor") }
-            IconButton(onClick = { cropMode = !cropMode; if (cropMode && ui.selectedTrackId == null) vm.selectTrack(p.tracks.firstOrNull()?.id) }) { Icon(Icons.Default.Crop, if (cropMode) "Exit track crop" else "Crop track", tint = if (cropMode) C.Accent else C.Text) }
-            IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Default.Tune, "Project settings") }
-            IconButton(onClick = { projectMenu = true }) { Icon(Icons.Default.MoreVert, "More") }
-        })
-        Transport(eng.positionSec, p.lengthSec, eng.playing, eng.recording, eng.inputLevel,
-            onPlay = vm::togglePlay, onStop = { vm.stopAll(id) }, onRecord = ::record, onSeek = vm::seekTo)
-        if (eng.engineName.startsWith("Starting native audio")) {
-            Text("Preparing the native audio engine…", color = C.Text2, fontSize = 12.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp))
-        } else if (eng.engineName.startsWith("Audio unavailable")) {
-            Text("Native audio could not start. Recording and playback are disabled so no silent or fake takes are created.",
-                color = C.Danger, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp))
-        }
+    val actions = TimelineActions(
+        onSelect = { vm.selectTrack(it) },
+        onArm = { tid ->
+            vm.arm(tid)
+            vm.selectTrack(tid)
+            if (vm.ui.value.armedTrackId == tid) {
+                val t = p.tracks.firstOrNull { it.id == tid }
+                vm.notify(if (t?.audioFile == null) "${t?.name ?: "Layer"} armed · ready to record" else "${t.name} armed · the next take replaces it (Undo brings it back)")
+            }
+        },
+        onMute = { vm.toggleMute(id, it) },
+        onDelete = { removeTrack = it },
+        onTrackActions = { vm.selectTrack(it.id); trackMenu = it },
+        onAddLayer = {
+            val n = p.tracks.count { it.kind != TrackKind.Beat } + 1
+            val nid = vm.addTrack(id, "Vocal $n", TrackKind.Vocal)
+            if (nid != null) { vm.arm(nid); vm.notify("Layer added · press record") }
+        },
+        onSeek = { vm.seekTo(it) },
+        onClipTap = { t, rect ->
+            vm.selectTrack(t.id)
+            if (clipMenu?.trackId == t.id) clipMenu = null
+            else { fadeTool = null; clipMenu = ClipAnchor(t.id, rect) }
+        },
+        onMoveClip = { tid, ms -> vm.setClipOffset(id, tid, ms) },
+        onCropClip = { tid, s, e, off -> vm.cropClip(id, tid, s, e, off) },
+        onDismissMenu = { clipMenu = null },
+        onNotify = { vm.notify(it) },
+        onHaptic = { if (ui.hapticsOn) haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+    )
 
-        if (p.tracks.isEmpty() && !eng.recording) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                EmptyState(Icons.Default.Mic, "Record or import",
-                    "Tap the red button to record a vocal, or add a beat to sing over.") {
-                    SubtleButton("Add a beat", { importAsBeat = true; picker.launch("audio/*") }, icon = Icons.Default.LibraryMusic)
+    Box(Modifier.fillMaxSize().onGloballyPositioned { rootOrigin = it.positionInWindow() }) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().background(Color.Black)) {
+            StudioTopBar(
+                lyricsMode = lyricsMode, meterOpen = meterOpen,
+                onBack = { vm.stopAll(id); onBack() },
+                onMode = { lyricsMode = it },
+                onSave = { vm.notify("Project saved") },
+                onMeters = { meterOpen = !meterOpen; prefs.edit().putBoolean("studio_meters", meterOpen).apply() },
+                onSettings = { settingsOpen = true },
+            )
+            // Time readout
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    fmtTime(eng.positionSec), fontFamily = FontFamily.Monospace, fontSize = 19.sp,
+                    color = if (eng.recording) C.Rec else Color.White, fontWeight = FontWeight.Medium,
+                )
+                if (eng.recording) {
+                    Spacer(Modifier.width(14.dp))
+                    Text("● REC", color = C.Rec, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
-        } else Column(Modifier.weight(1f)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (cropMode) "TRACK CROP · ${p.tracks.firstOrNull { it.id == ui.selectedTrackId }?.name ?: "Select track"}" else "TIMELINE", color = if (cropMode) C.Accent else C.Text2, fontSize = 10.sp)
-                Slider(timelineZoom, { timelineZoom = it }, valueRange = 0.5f..3f, modifier = Modifier.weight(1f).height(28.dp))
-                Text("${"%.1f".format(timelineZoom)}×", color = C.Text2, fontSize = 10.sp)
-            }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
-            if (eng.recording) item("live") { LiveRow(eng.inputLevel) }
-            items(p.tracks, key = { it.id }) { t ->
-                TrackRow(
-                    t, selected = ui.selectedTrackId == t.id, armed = ui.armedTrackId == t.id,
-                    onSelect = { vm.selectTrack(t.id) }, onArm = { if (t.kind != TrackKind.Beat) vm.arm(t.id) },
-                    onMute = { vm.toggleMute(id, t.id) }, onSolo = { vm.toggleSolo(id, t.id) },
-                    onVolume = { vm.setVolume(id, t.id, it) },
-                    onPan = { vm.setPan(id, t.id, it) },
-                    onOffset = { vm.nudgeOffset(id, t.id, it) },
-                    onSeek = { vm.seekTo(it) },
-                    onTrimStart = { vm.setClipEdits(id, t.id, startMs = it) },
-                    onTrimEnd = { vm.setClipEdits(id, t.id, endMs = it) },
-                    onFadeIn = { vm.setClipEdits(id, t.id, fadeInMs = it) },
-                    onFadeOut = { vm.setClipEdits(id, t.id, fadeOutMs = it) },
-                    onAutomationEnabled = { vm.setAutomation(id, t.id, enabled = it) },
-                    onAutomationStart = { vm.setAutomation(id, t.id, start = it) },
-                    onAutomationEnd = { vm.setAutomation(id, t.id, end = it) },
-                    zoom = timelineZoom,
-                    cropMode = cropMode && ui.selectedTrackId == t.id,
-                    onMore = { vm.selectTrack(t.id); trackMenu = t },
+            if (eng.engineName.startsWith("Starting native audio")) {
+                Text("Preparing the native audio engine…", color = C.Text2, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            } else if (eng.engineName.startsWith("Audio unavailable")) {
+                Text(
+                    "Native audio could not start. Recording and playback are disabled so no silent or fake takes are created.",
+                    color = C.Danger, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
+            if (meterOpen) MeterStrip(eng.inputLevel, eng.recording || ui.monitorOn, "${p.musicalKey} ${p.scale} · ${p.bpm} BPM")
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (lyricsMode) {
+                    LyricsPanel(p.lyrics, key = p.id, onCommit = { vm.setLyrics(id, it) })
+                } else {
+                    StudioTimeline(
+                        tracks = p.tracks, selectedId = ui.selectedTrackId, armedId = ui.armedTrackId, eng = eng,
+                        dpPerSec = dpPerSec, onZoom = { dpPerSec = it },
+                        gridOn = gridOn, snapOn = snapOn, bpm = p.bpm, cropMode = cropMode,
+                        livePeaks = livePeaks, recordFrom = recordFrom, hScroll = hScroll, actions = actions,
+                    )
+                }
+                if (mixerOpen) {
+                    MixerCard(
+                        tracks = p.tracks.filter { it.audioFile != null }.let { l -> l.filter { it.kind != TrackKind.Beat } + l.filter { it.kind == TrackKind.Beat } },
+                        selectedId = ui.selectedTrackId, monitorOn = ui.monitorOn, recording = eng.recording, level = eng.inputLevel,
+                        onMonitor = { vm.toggleMonitor() }, onSelect = { vm.selectTrack(it) },
+                        onBeginEdit = { vm.beginClipEditHistory(id) }, onVolume = { tid, v -> vm.setVolumeLive(id, tid, v) },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    )
+                }
+            }
+
+            // Editing toolbar
+            Row(
+                Modifier.fillMaxWidth().height(48.dp).background(Color.Black).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ToolIcon(Icons.Default.Undo, "Undo", enabled = ui.canUndo) { vm.undo(id) }
+                ToolIcon(Icons.Default.Redo, "Redo", enabled = ui.canRedo) { vm.redo(id) }
+                ToolIcon(Icons.Default.SkipPrevious, "Play from beginning", bright = true) { vm.playFromStart() }
+                ToolIcon(if (eng.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (eng.playing) "Pause tracks" else "Play tracks", bright = true, pressed = eng.playing) { vm.togglePlay() }
+                ToolIcon(Icons.Default.Tune, "Mixer: Live and layer volume", bright = true, pressed = mixerOpen) { mixerOpen = !mixerOpen }
+                ToolIcon(Icons.Default.Crop, if (cropMode) "Crop is on. Tap to turn off" else "Crop: trim the start or end of a clip", bright = true, pressed = cropMode) {
+                    if (cropMode) { cropMode = false; vm.notify("Crop off") }
+                    else if (eng.playing || eng.recording) vm.notify("Stop playback before cropping")
+                    else { cropMode = true; clipMenu = null; vm.notify("Crop on: drag the white handles at the start or end of a clip. Drag back out to restore.") }
+                }
+            }
+
+            StudioDock(
+                effects = EFFECTS.filter { cur?.effects?.get(it.key)?.enabled == true },
+                monitorOn = ui.monitorOn, recording = eng.recording, hasTracks = hasTracks,
+                onChip = { fxSheetKey = it },
+                onAddFx = {
+                    if (p.tracks.isEmpty()) vm.notify("Record or import a track first")
+                    else { if (ui.selectedTrackId == null) vm.selectTrack(p.tracks.first().id); onFx() }
+                },
+                onFx = {
+                    if (p.tracks.isEmpty()) vm.notify("Record or import a track first")
+                    else { if (ui.selectedTrackId == null) vm.selectTrack(p.tracks.first().id); onFx() }
+                },
+                onMonitor = { vm.toggleMonitor() },
+                onRecord = ::record,
+                onNext = { if (!hasTracks) vm.notify("Nothing to export yet") else onReview() },
+                onAddBeat = { picker.launch("audio/*") },
+            )
+        }
+
+        // ---- overlays ----
+        clipMenu?.let { m ->
+            val t = p.tracks.firstOrNull { it.id == m.trackId }
+            val rect = m.rect
+            if (t != null && rect != null) {
+                val idx = p.tracks.indexOfFirst { it.id == t.id }
+                val next = p.tracks.getOrNull(idx + 1)
+                val canMerge = next != null && t.audioFile != null && next.audioFile == t.audioFile
+                val isBeat = t.kind == TrackKind.Beat
+                val items = buildList {
+                    if (abs(t.offsetMs) >= 10) add(MenuItemSpec("Snap to start", Icons.Default.SwapHoriz) { vm.setClipOffset(id, t.id, 0); clipMenu = null })
+                    add(MenuItemSpec("Time Shift", Icons.Default.SwapHoriz) { shiftTrackId = t.id; clipMenu = null })
+                    add(MenuItemSpec("Fade", Icons.Default.TrendingUp) { fadeTool = ClipAnchor(t.id, rect); clipMenu = null })
+                    if (windowMs(t) >= 1000) add(MenuItemSpec("Split in two", Icons.Default.CallSplit) { vm.splitTrack(id, t.id); clipMenu = null })
+                    if (canMerge) add(MenuItemSpec("Merge with next part", Icons.Default.MergeType) { vm.mergeSplitPart(id, t.id); clipMenu = null })
+                    add(MenuItemSpec("Copy", Icons.Default.ContentCopy) { clipboardId = t.id; vm.notify("Clip copied"); clipMenu = null })
+                    add(MenuItemSpec("Paste at playhead", Icons.Default.ContentPaste) {
+                        val src = p.tracks.firstOrNull { it.id == clipboardId }
+                        if (src == null) vm.notify("Copy a clip first")
+                        else vm.pasteTrackAt(id, src.id, (vm.engineState.value.positionSec * 1000f).toInt())
+                        clipMenu = null
+                    })
+                    if (!isBeat) {
+                        add(MenuItemSpec("De-esser", Icons.Default.AutoFixHigh) {
+                            vm.applyPreset(id, t.id, "deesser", "Soft S control")
+                            vm.notify("De-esser on · tap its icon under the dock to adjust")
+                            clipMenu = null
+                        })
+                        add(MenuItemSpec("Denoise Voice", Icons.Default.AutoFixHigh, pro = true) { vm.denoiseVoice(id, t.id); clipMenu = null })
+                        add(MenuItemSpec("Auto Key Corrector", Icons.Default.AutoFixHigh, pro = true) { vm.autoKeyCorrect(id, t.id); clipMenu = null })
+                    }
+                    add(MenuItemSpec("More…", Icons.Default.MoreHoriz) { trackMenu = t; clipMenu = null })
+                    add(MenuItemSpec("Remove", Icons.Default.Delete, danger = true) { vm.removeTrack(id, t.id); vm.notify("Clip removed"); clipMenu = null })
+                }
+                ClipMenuOverlay(items, rect, rootOrigin, showPro = ui.proPlan == null, onDismiss = { clipMenu = null })
             }
         }
-        Dock(
-            onRecord = ::record, recording = eng.recording,
-            onBeat = { importAsBeat = true; picker.launch("audio/*") },
-            onFx = { if (p.tracks.isEmpty()) vm.notify("Record or import a track first") else { if (ui.selectedTrackId == null) vm.selectTrack(p.tracks.first().id); onFx() } },
-            onAuto = { autoToolsOpen = true },
-            onPolish = { if (voiceTrack() == null) vm.notify("Select a vocal take first") else showPolish = true },
-            onChoir = { if (voiceTrack() == null) vm.notify("Select a vocal take first") else showChoir = true },
-            onReview = { if (p.tracks.isEmpty()) vm.notify("Nothing to export yet") else onReview() },
-        )
+        fadeTool?.let { f ->
+            val t = p.tracks.firstOrNull { it.id == f.trackId }
+            if (t != null) FadePanelOverlay(
+                track = t, anchor = f.rect, rootOrigin = rootOrigin,
+                onBegin = { vm.beginClipEditHistory(id) },
+                onChange = { a, b -> vm.setClipFadesLive(id, t.id, a, b) },
+                onDone = { fadeTool = null },
+            )
+        }
     }
 
+    // ---- sheets and dialogs ----
     voiceTrack()?.let { vt ->
         if (showPolish) PolishDialog(vm, id, vt) { showPolish = false }
         if (showChoir) ChoirDialog(vm, id, vt) { showChoir = false }
@@ -151,7 +314,6 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
         AlertDialog(onDismissRequest = {}, containerColor = C.Surface2, title = { Text(msg, color = C.Text) },
             text = { LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent) }, confirmButton = {})
     }
-
     if (autoToolsOpen) {
         val target = voiceTrack()
         ActionSheet("Automatic tools", listOf(
@@ -163,22 +325,18 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             SheetAction("Auto Level", Icons.Default.Equalizer) { target?.let { vm.autoLevel(id, it.id) } ?: vm.notify("Select a vocal take first") },
         )) { autoToolsOpen = false }
     }
-
     trackMenu?.let { t ->
         ActionSheet(t.name, listOf(
             SheetAction("Effects", Icons.Default.GraphicEq) { vm.selectTrack(t.id); onFx() },
-            SheetAction("Auto Clean · PRO", Icons.Default.AutoFixHigh) { vm.autoClean(id, t.id) },
-            SheetAction("Denoise Voice · PRO", Icons.Default.GraphicEq) { vm.denoiseVoice(id, t.id) },
-            SheetAction("Auto Key Corrector · PRO", Icons.Default.Tune) { vm.autoKeyCorrect(id, t.id) },
-            SheetAction("Phone Mic Fix · PRO", Icons.Default.Mic) { vm.phoneMicFix(id, t.id) },
-            SheetAction("Repair Take · PRO", Icons.Default.Build) { vm.repairTake(id, t.id) },
-            SheetAction("Auto Level", Icons.Default.Equalizer) { vm.autoLevel(id, t.id) },
-            SheetAction("Fade In / Fade Out", Icons.Default.Tune) { vm.beginClipEditHistory(id); fadeTrack = t },
-            SheetAction("Auto Fade", Icons.Default.AutoFixHigh) { val ms = ((t.durationSec * 1000).toInt() - t.trimStartMs - t.trimEndMs).coerceAtLeast(1); vm.beginClipEditHistory(id); vm.setClipFadesLive(id, t.id, minOf(180, ms / 4), minOf(260, ms / 4)) },
+            SheetAction("Polish voice", Icons.Default.AutoFixHigh) { vm.selectTrack(t.id); if (t.kind == TrackKind.Beat) vm.notify("Select a vocal take first") else showPolish = true },
+            SheetAction("Choir / harmonies", Icons.Default.Layers) { vm.selectTrack(t.id); if (t.kind == TrackKind.Beat) vm.notify("Select a vocal take first") else showChoir = true },
+            SheetAction("Automatic tools", Icons.Default.AutoFixHigh) { vm.selectTrack(t.id); autoToolsOpen = true },
+            SheetAction("Auto Fade", Icons.Default.AutoFixHigh) {
+                val ms = windowMs(t).coerceAtLeast(1)
+                vm.beginClipEditHistory(id); vm.setClipFadesLive(id, t.id, minOf(180, ms / 4), minOf(260, ms / 4))
+            },
             SheetAction("Rename", Icons.Default.Edit) { renameTrack = t },
             SheetAction("Duplicate", Icons.Default.ContentCopy) { vm.duplicateTrack(id, t.id) },
-            SheetAction("Split clip into two parts", Icons.Default.CallSplit) { vm.splitTrack(id, t.id) },
-            SheetAction("Merge with next split part", Icons.Default.MergeType) { vm.mergeSplitPart(id, t.id) },
             SheetAction("Move track up", Icons.Default.KeyboardArrowUp) { vm.moveTrack(id, t.id, -1) },
             SheetAction("Move track down", Icons.Default.KeyboardArrowDown) { vm.moveTrack(id, t.id, 1) },
             SheetAction("Reset trim and fades", Icons.Default.RestartAlt) { vm.setClipEdits(id, t.id, 0, 0, 0, 0) },
@@ -186,360 +344,208 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             SheetAction("Delete track", Icons.Default.Delete, danger = true) { removeTrack = t },
         )) { trackMenu = null }
     }
-    fadeTrack?.let { original ->
-        val current = p.tracks.firstOrNull { it.id == original.id } ?: original
-        FadeEditorSheet(
-            track = current,
-            onFadeIn = { vm.setClipFadesLive(id, current.id, it, current.fadeOutMs) },
-            onFadeOut = { vm.setClipFadesLive(id, current.id, current.fadeInMs, it) },
-            onReset = { vm.setClipFadesLive(id, current.id, 0, 0) },
-            onDismiss = { fadeTrack = null },
+    renameTrack?.let { t -> TextPromptDialog("Rename track", t.name, onDismiss = { renameTrack = null }) { vm.renameTrack(id, t.id, it) } }
+    removeTrack?.let { t -> ConfirmDialog("Delete “${t.name}”?", "The take is removed from this project. You can bring it back with Undo.", "Delete", { removeTrack = null }) { vm.removeTrack(id, t.id) } }
+    shiftTrackId?.let { tid ->
+        p.tracks.firstOrNull { it.id == tid }?.let { t ->
+            TimeShiftSheet(t, onApply = { d -> if (d != 0) vm.setClipOffset(id, t.id, t.offsetMs + d) }, onDismiss = { shiftTrackId = null })
+        }
+    }
+    fxSheetKey?.let { key ->
+        val t = cur
+        val def = EFFECTS.firstOrNull { it.key == key }
+        if (t != null && def != null) {
+            val st = t.effects[key] ?: EffectState()
+            EffectStrengthSheet(
+                def, t, st.amount, st.preset,
+                onAmount = { vm.setEffectAmount(id, t.id, key, it) },
+                onPreset = { vm.applyPreset(id, t.id, key, it) },
+                onRemove = { vm.toggleEffect(id, t.id, key); fxSheetKey = null },
+                onMore = { fxSheetKey = null; onFx() },
+                onDismiss = { fxSheetKey = null },
+            )
+        }
+    }
+    if (settingsOpen) StudioSettingsSheet(
+        project = p, metronomeOn = ui.metronomeOn, latencyMs = ui.latencyMs, calibrating = ui.calibrating,
+        gridOn = gridOn, snapOn = snapOn,
+        onBpm = { vm.setBpm(id, it) }, onKey = { k, s -> vm.setKey(id, k, s) },
+        onGrid = { gridOn = it; prefs.edit().putBoolean("studio_grid", it).apply() },
+        onSnap = { snapOn = it; prefs.edit().putBoolean("studio_snap", it).apply() },
+        onMetronome = { vm.toggleMetronome() }, onCalibrate = { vm.calibrateMic() }, onResetCalibration = { vm.resetCalibration() },
+        onSaved = onSaved, onResetAll = { vm.resetAllTracks(id) }, onDismiss = { settingsOpen = false },
+    )
+}
+
+@Composable
+private fun StudioTopBar(
+    lyricsMode: Boolean, meterOpen: Boolean,
+    onBack: () -> Unit, onMode: (Boolean) -> Unit, onSave: () -> Unit, onMeters: () -> Unit, onSettings: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to projects", tint = Color.White) }
+        Spacer(Modifier.weight(1f))
+        Row(
+            Modifier.width(188.dp).height(44.dp).clip(RoundedCornerShape(40.dp)).background(Color(0xFF101012)).padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ModeTab("Lyrics", Icons.Default.Edit, lyricsMode, Modifier.weight(1f)) { onMode(true) }
+            ModeTab("Studio", Icons.Default.GraphicEq, !lyricsMode, Modifier.weight(1f)) { onMode(false) }
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(onSave) { Icon(Icons.Default.Save, "Save project", tint = Color.White) }
+        IconButton(onMeters) { Icon(Icons.Default.ShowChart, "Level meters and key", tint = if (meterOpen) ModeActiveFg else Color.White) }
+        IconButton(onSettings) { Icon(Icons.Default.Settings, "Studio settings", tint = Color.White) }
+    }
+}
+
+@Composable
+private fun ModeTab(label: String, icon: ImageVector, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(38.dp).clip(RoundedCornerShape(30.dp)).background(if (active) ModeActiveBg else Color.Transparent).clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = if (active) ModeActiveFg else Color.White, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = if (active) ModeActiveFg else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun MeterStrip(level: Float, live: Boolean, key: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("INPUT", color = C.Text3, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(99.dp)).background(C.Surface3)) {
+            Box(Modifier.fillMaxWidth(if (live) level.coerceIn(0f, 1f) else 0f).height(6.dp).background(MeterGreen))
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(key, color = C.Text2, fontSize = 11.sp)
+    }
+}
+
+private val MeterGreen = Color(0xFF3ECF8E)
+
+@Composable
+private fun ToolIcon(icon: ImageVector, desc: String, enabled: Boolean = true, bright: Boolean = false, pressed: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.size(42.dp).clip(CircleShape).background(if (pressed) Color(0xFF2A1830) else Color.Transparent).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, desc, tint = when { pressed -> ModeActiveFg; !enabled -> Color(0xFF454549); bright -> Color(0xFFEEEEEE); else -> Color(0xFF8A8A90) }, modifier = Modifier.size(22.dp))
+    }
+}
+
+@Composable
+private fun LyricsPanel(text: String, key: String, onCommit: (String) -> Unit) {
+    var value by remember(key) { mutableStateOf(text) }
+    val latest by rememberUpdatedState(value)
+    val committed = remember(key) { mutableStateOf(text) }
+    LaunchedEffect(value) {
+        delay(600)
+        if (value != committed.value) { committed.value = value; onCommit(value) }
+    }
+    DisposableEffect(key) { onDispose { if (latest != committed.value) onCommit(latest) } }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("Lyrics Studio", color = C.Text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("Write and follow along while recording", color = C.Text3, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value, { value = it }, Modifier.fillMaxSize(),
+            placeholder = { Text("Verse 1…\n\nChorus…\n\nVerse 2…", color = C.Text3) },
         )
     }
-    renameTrack?.let { t -> TextPromptDialog("Rename track", t.name, onDismiss = { renameTrack = null }) { vm.renameTrack(id, t.id, it) } }
-    removeTrack?.let { t -> ConfirmDialog("Delete “${t.name}”?", "The take is removed from this project.", "Delete", { removeTrack = null }) { vm.removeTrack(id, t.id) } }
-    if (projectMenu) ActionSheet(p.name, listOf(
-        SheetAction("Saved settings", Icons.Default.History) { onSaved() },
-        SheetAction("Save all track settings", Icons.Default.Save) { vm.saveAllSettings(id); vm.notify("Saved") },
-        SheetAction("Reset all tracks", Icons.Default.RestartAlt) { vm.resetAllTracks(id) },
-    )) { projectMenu = false }
-    if (settingsOpen) ProjectSettingsSheet(vm, p, ui.metronomeOn) { settingsOpen = false }
-    if (volumePanelOpen) TrackVolumeSheet(p, ui.monitorOn, onMonitor = { vm.toggleMonitor() }, onVolume = { trackId, value -> vm.setVolumeLive(id, trackId, value) }, onBeginVolumeEdit = { vm.beginClipEditHistory(id) }, onDismiss = { volumePanelOpen = false })
 }
 
-@Composable
-private fun Transport(pos: Float, length: Float, playing: Boolean, recording: Boolean, level: Float, onPlay: () -> Unit, onStop: () -> Unit, onRecord: () -> Unit, onSeek: (Float) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(16.dp, 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(fmtTime(pos), fontFamily = FontFamily.Monospace, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = if (recording) C.Rec else C.Text)
-                Text(if (recording) "Recording…" else "of ${fmtTime(length)}", color = C.Text2, fontSize = 12.sp)
-            }
-            RoundButton(Icons.Default.Stop, "Stop", C.Surface3, C.Text, onStop)
-            Spacer(Modifier.width(10.dp))
-            RoundButton(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play", C.AccentInk, Color.White, onPlay)
-        }
-        if (length > 0f) Slider(pos.coerceIn(0f, length), onSeek, valueRange = 0f..length, modifier = Modifier.fillMaxWidth().height(26.dp), colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Surface3))
-        if (recording) LinearProgressIndicator({ level }, Modifier.fillMaxWidth().padding(top = 8.dp).height(4.dp), color = C.Rec, trackColor = C.Surface3)
-    }
+private fun fxIcon(key: String): ImageVector = when (key) {
+    "reverb", "spring" -> Icons.Default.BlurOn
+    "echo" -> Icons.Default.Repeat
+    "eq", "highpass" -> Icons.Default.Tune
+    "compressor", "parallel", "limiter" -> Icons.Default.Compress
+    "bass" -> Icons.Default.Speaker
+    "chorus", "stereo", "autopan" -> Icons.Default.Layers
+    "pitch", "voiceHigh", "voiceBaby", "voiceBehind" -> Icons.Default.GraphicEq
+    "gate", "deesser" -> Icons.Default.Equalizer
+    else -> Icons.Default.AutoAwesome
 }
 
+/** The rounded dock: FX, Monitor, the big record button and the next step, with this track's effect icons underneath. */
 @Composable
-private fun RoundButton(icon: ImageVector, desc: String, bg: Color, fg: Color, onClick: () -> Unit) {
-    Box(Modifier.size(52.dp).clip(CircleShape).background(bg).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, desc, tint = fg, modifier = Modifier.size(26.dp))
-    }
-}
-
-@Composable
-private fun LiveRow(level: Float) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(14.dp)).background(C.Surface).border(1.dp, C.Rec, RoundedCornerShape(14.dp)).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Default.Mic, null, tint = C.Rec); Spacer(Modifier.width(10.dp))
-        Text("Recording new take", Modifier.weight(1f), color = C.Text)
-        Text("%d%%".format((level * 100).toInt()), color = C.Text2, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun TrackRow(t: Track, selected: Boolean, armed: Boolean, onSelect: () -> Unit, onArm: () -> Unit, onMute: () -> Unit, onSolo: () -> Unit, onVolume: (Float) -> Unit, onPan: (Float) -> Unit, onOffset: (Int) -> Unit, onSeek: (Float) -> Unit, onTrimStart: (Int) -> Unit, onTrimEnd: (Int) -> Unit, onFadeIn: (Int) -> Unit, onFadeOut: (Int) -> Unit, onAutomationEnabled: (Boolean) -> Unit, onAutomationStart: (Float) -> Unit, onAutomationEnd: (Float) -> Unit, zoom: Float, cropMode: Boolean = false, onMore: () -> Unit) {
-    val color = C.TrackColors[t.colorIndex % C.TrackColors.size]
-    val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clip(shape).background(C.Surface)
-        .border(1.dp, if (selected) C.Accent else C.Border, shape).clickable(onClick = onSelect).padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(when (t.kind) { TrackKind.Beat -> Icons.Default.MusicNote; TrackKind.Choir -> Icons.Default.Layers; else -> Icons.Default.Mic }, null, tint = color)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(t.name, color = C.Text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(buildString { append(if (t.durationSec > 0) fmtTime(t.durationSec) else "no audio yet"); val n = t.effects.count { it.value.enabled }; if (n > 0) append(" · $n fx") }, color = C.Text2, fontSize = 11.sp)
-            }
-            if (t.kind != TrackKind.Beat) ToggleChip("REC", armed, C.Rec, onArm)
-            Spacer(Modifier.width(6.dp)); ToggleChip("M", t.muted, C.Danger, onMute)
-            Spacer(Modifier.width(6.dp)); ToggleChip("S", t.solo, C.Ok, onSolo)
-            IconButton(onMore, Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Actions for ${t.name}") }
-        }
-        // Tap selects/seeks. Long-press then drag is the only gesture that moves a clip,
-        // allowing ordinary horizontal timeline scrolling without accidentally shifting audio.
-        var clipDragging by remember(t.id) { mutableStateOf(false) }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                Box(Modifier.width(this@BoxWithConstraints.maxWidth * zoom).height(42.dp).padding(vertical = 4.dp)) {
-                    WaveformStrip(t.id, color.copy(alpha = if (t.muted) 0.3f else 1f),
-                        Modifier.fillMaxSize()
-                            .border(if (clipDragging) 2.dp else 0.dp, if (clipDragging) C.Accent else Color.Transparent, RoundedCornerShape(6.dp))
-                            .then(
-                                if (!cropMode) {
-                                    Modifier
-                                        .pointerInput(t.id, t.durationSec, t.offsetMs, zoom) {
-                                            detectTapGestures(onTap = { pos ->
-                                                onSelect()
-                                                if (size.width > 0) onSeek((t.offsetMs / 1000f + (pos.x / size.width) * t.durationSec).coerceAtLeast(0f))
-                                            })
-                                        }
-                                        .pointerInput(t.id, t.offsetMs) {
-                                            var dragMs = 0f
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = { dragMs = 0f; clipDragging = true; onSelect() },
-                                                onDragEnd = { clipDragging = false },
-                                                onDragCancel = { clipDragging = false },
-                                                onDrag = { change, drag ->
-                                                    change.consume()
-                                                    dragMs += drag.x * 10f
-                                                    val wholeMs = dragMs.toInt()
-                                                    if (kotlin.math.abs(wholeMs) >= 10) {
-                                                        onOffset(wholeMs)
-                                                        dragMs -= wholeMs.toFloat()
-                                                    }
-                                                }
-                                            )
-                                        }
-                                } else Modifier
-                            )
-                    ) // Close WaveformStrip before drawing the crop overlay.
-                    if (cropMode && t.durationSec > 0f) {
-                        val maxMs = (t.durationSec * 1000f).toInt().coerceAtLeast(1)
-                        var activeBoundary by remember(t.id) { mutableIntStateOf(0) }
-                        Canvas(Modifier.fillMaxSize().pointerInput(t.id, t.trimStartMs, t.trimEndMs, maxMs) {
-                            detectDragGestures(
-                                onDragStart = { pos ->
-                                    val startX = t.trimStartMs.toFloat() / maxMs * size.width
-                                    val endX = (maxMs - t.trimEndMs).toFloat() / maxMs * size.width
-                                    activeBoundary = if (kotlin.math.abs(pos.x - startX) <= kotlin.math.abs(pos.x - endX)) 1 else 2
-                                },
-                                onDragEnd = { activeBoundary = 0 },
-                                onDragCancel = { activeBoundary = 0 },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    val ms = ((change.position.x / size.width.coerceAtLeast(1)) * maxMs).toInt().coerceIn(0, maxMs)
-                                    if (activeBoundary == 1) onTrimStart(ms.coerceAtMost(maxMs - t.trimEndMs))
-                                    else if (activeBoundary == 2) onTrimEnd((maxMs - ms).coerceAtMost(maxMs - t.trimStartMs))
-                                }
-                            )
-                        }) {
-                            val sx = t.trimStartMs.toFloat() / maxMs * size.width
-                            val ex = (maxMs - t.trimEndMs).toFloat() / maxMs * size.width
-                            drawRect(C.Danger.copy(alpha = .22f), Offset.Zero, androidx.compose.ui.geometry.Size(sx, size.height))
-                            drawRect(C.Danger.copy(alpha = .22f), Offset(ex, 0f), androidx.compose.ui.geometry.Size((size.width - ex).coerceAtLeast(0f), size.height))
-                            drawLine(C.Accent, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-                            drawLine(C.Accent, Offset(ex, 0f), Offset(ex, size.height), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-                            drawCircle(C.Accent, 6.dp.toPx(), Offset(sx, size.height / 2))
-                            drawCircle(C.Accent, 6.dp.toPx(), Offset(ex, size.height / 2))
-                        }
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("CLIP ${if (t.offsetMs >= 0) "+" else ""}${t.offsetMs} ms", color = C.Text2, fontSize = 10.sp, modifier = Modifier.weight(1f))
-            Text(if (clipDragging) "Moving clip…" else "Tap select · hold + drag to move · ⋮ for menu", color = C.Text2.copy(alpha = .75f), fontSize = 9.sp)
-        }
-        if (cropMode) {
-            Text("Drag the vertical IN / OUT lines. Shaded audio is excluded; drag either line back to restore it. Undo / Redo is available in the toolbar.", color = C.Accent, fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp, bottom = 2.dp))
-        }
-        if (t.durationSec > 0f) {
-            val maxMs = (t.durationSec * 1000).toInt().coerceAtLeast(1)
-            if (!cropMode) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("IN", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(36.dp))
-                    Slider(t.trimStartMs.toFloat(), { onTrimStart(it.toInt().coerceAtMost(maxMs - t.trimEndMs)) }, valueRange = 0f..(maxMs - t.trimEndMs).coerceAtLeast(0).toFloat(), modifier = Modifier.weight(1f).height(25.dp))
-                    Text("${t.trimStartMs}ms", color = C.Text2, fontSize = 9.sp)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("OUT", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(36.dp))
-                    Slider(t.trimEndMs.toFloat(), { onTrimEnd(it.toInt().coerceAtMost(maxMs - t.trimStartMs)) }, valueRange = 0f..(maxMs - t.trimStartMs).coerceAtLeast(0).toFloat(), modifier = Modifier.weight(1f).height(25.dp))
-                    Text("${t.trimEndMs}ms", color = C.Text2, fontSize = 9.sp)
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("AUTO", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(36.dp))
-                Switch(t.automationEnabled, { /* automation is stored with the project and rendered by the native mixer */ onAutomationEnabled(it) }, modifier = Modifier.height(28.dp))
-                Text("VOL", color = C.Text2, fontSize = 9.sp)
-                Slider(t.automationStartVolume, onAutomationStart, valueRange = 0f..1.5f, modifier = Modifier.weight(1f).height(24.dp))
-                Slider(t.automationEndVolume, onAutomationEnd, valueRange = 0f..1.5f, modifier = Modifier.weight(1f).height(24.dp))
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("PAN", color = C.Text2, fontSize = 9.sp, modifier = Modifier.width(28.dp))
-            Slider(t.pan, onPan, valueRange = -1f..1f,
-                colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color, inactiveTrackColor = C.Surface3),
-                modifier = Modifier.weight(1f).height(26.dp))
-            Text(when { t.pan < -0.05f -> "L"; t.pan > 0.05f -> "R"; else -> "C" }, color = C.Text2, fontSize = 10.sp, modifier = Modifier.width(18.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FadeEditorSheet(track: Track, onFadeIn: (Int) -> Unit, onFadeOut: (Int) -> Unit, onReset: () -> Unit, onDismiss: () -> Unit) {
-    val available = ((track.durationSec * 1000).toInt() - track.trimStartMs - track.trimEndMs).coerceAtLeast(0)
-    val maxFade = minOf(2000, available)
-    val fadeIn = track.fadeInMs.coerceIn(0, maxFade)
-    val fadeOut = track.fadeOutMs.coerceIn(0, (maxFade - fadeIn).coerceAtLeast(0))
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("FADE", color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text(track.name, color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            FadeCurvePreview(fadeIn, fadeOut, available)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("FADE IN", color = C.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Gradually rise from silence", color = C.Text2, fontSize = 10.sp)
-                }
-                Text(if (fadeIn == 0) "Off" else "${fadeIn} ms", color = C.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            Slider(value = fadeIn.toFloat(), onValueChange = { onFadeIn(it.toInt().coerceAtMost((maxFade - fadeOut).coerceAtLeast(0))) }, valueRange = 0f..maxFade.toFloat(), steps = 0)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("FADE OUT", color = C.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Gradually fall to silence", color = C.Text2, fontSize = 10.sp)
-                }
-                Text(if (fadeOut == 0) "Off" else "${fadeOut} ms", color = C.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            Slider(value = fadeOut.toFloat(), onValueChange = { onFadeOut(it.toInt().coerceAtMost((maxFade - fadeIn).coerceAtLeast(0))) }, valueRange = 0f..maxFade.toFloat(), steps = 0)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onReset) { Text("Reset", color = C.Text2) }
-                Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Text("Done", color = Color.White) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FadeCurvePreview(fadeInMs: Int, fadeOutMs: Int, durationMs: Int) {
-    Canvas(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(12.dp)).background(C.Surface3).padding(8.dp)) {
-        val w = size.width; val h = size.height; val mid = h * .82f; val peak = h * .12f
-        val safeDuration = durationMs.coerceAtLeast(1)
-        val left = (fadeInMs.toFloat() / safeDuration * w).coerceIn(0f, w)
-        val right = (w - fadeOutMs.toFloat() / safeDuration * w).coerceIn(left, w)
-        drawLine(C.Border, Offset(0f, mid), Offset(w, mid), 1.dp.toPx())
-        val path = Path().apply {
-            moveTo(0f, mid)
-            if (left > 0f) quadraticTo(left * .45f, mid, left, peak) else lineTo(0f, peak)
-            lineTo(right, peak)
-            if (fadeOutMs > 0) quadraticTo(right + (w - right) * .55f, mid, w, mid) else lineTo(w, peak)
-        }
-        drawPath(path, C.Accent, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
-        drawLine(C.Accent.copy(alpha = .55f), Offset(left, peak), Offset(left, h), 1.dp.toPx())
-        drawLine(C.Accent.copy(alpha = .55f), Offset(right, peak), Offset(right, h), 1.dp.toPx())
-        drawCircle(C.Accent, 5.dp.toPx(), Offset(left, peak))
-        drawCircle(C.Accent, 5.dp.toPx(), Offset(right, peak))
-    }
-}
-
-@Composable
-private fun ToggleChip(label: String, on: Boolean, activeColor: Color, onClick: () -> Unit) {
-    Box(Modifier.height(30.dp).widthIn(min = 30.dp).clip(RoundedCornerShape(8.dp))
-        .background(if (on) activeColor else C.Surface3).clickable(onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-        Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (on) Color.White else C.Text2)
-    }
-}
-
-@Composable
-private fun Dock(onRecord: () -> Unit, recording: Boolean, onBeat: () -> Unit, onFx: () -> Unit, onAuto: () -> Unit, onPolish: () -> Unit, onChoir: () -> Unit, onReview: () -> Unit) {
-    Surface(color = C.Surface, tonalElevation = 0.dp) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            DockButton(Icons.Default.LibraryMusic, "Beat", onBeat)
-            DockButton(Icons.Default.GraphicEq, "FX", onFx)
-            Box(Modifier.size(64.dp).clip(CircleShape).background(C.Rec).clickable(onClick = onRecord), contentAlignment = Alignment.Center) {
-                Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic, if (recording) "Stop recording" else "Record", tint = Color.White, modifier = Modifier.size(30.dp))
-            }
-            DockButton(Icons.Default.AutoFixHigh, "Auto · Pro", onAuto)
-            DockButton(Icons.Default.AutoFixHigh, "Polish", onPolish)
-            DockButton(Icons.Default.Layers, "Choir", onChoir)
-            DockButton(Icons.Default.IosShare, "Export", onReview)
-        }
-    }
-}
-
-@Composable
-private fun DockButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, label, tint = C.Text2); Text(label, fontSize = 10.sp, color = C.Text2)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TrackVolumeSheet(
-    project: Project,
-    monitor: Boolean,
-    onMonitor: () -> Unit,
-    onVolume: (String, Float) -> Unit,
-    onBeginVolumeEdit: () -> Unit,
-    onDismiss: () -> Unit,
+private fun StudioDock(
+    effects: List<FxDef>, monitorOn: Boolean, recording: Boolean, hasTracks: Boolean,
+    onChip: (String) -> Unit, onAddFx: () -> Unit, onFx: () -> Unit, onMonitor: () -> Unit,
+    onRecord: () -> Unit, onNext: () -> Unit, onAddBeat: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 30.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("MIXER", color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text("Track volume", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Headphones, contentDescription = null, tint = if (monitor) C.Accent else C.Text2)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Live input monitor", color = C.Text, fontWeight = FontWeight.SemiBold)
-                    Text("Hear your microphone through connected headphones while recording.", color = C.Text2, fontSize = 11.sp)
-                }
-                Switch(checked = monitor, onCheckedChange = { onMonitor() })
+    val shape = RoundedCornerShape(30.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(top = 4.dp).navigationBarsPadding().padding(bottom = 8.dp)
+            .clip(shape).background(Color(0xFF0A0A0C)).border(1.dp, Color(0xFF232327), shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            DockButton(Icons.Default.GraphicEq, "FX", false, onFx)
+            DockButton(Icons.Default.Headphones, "Monitor", monitorOn, onMonitor)
+            Box(
+                Modifier.size(72.dp).border(3.dp, Color.White, CircleShape).clip(CircleShape).clickable(onClick = onRecord).padding(6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(if (recording) 40.dp else 54.dp).clip(if (recording) RoundedCornerShape(10.dp) else CircleShape).background(Color(0xFFF10B08)))
             }
-            HorizontalDivider(color = C.Border)
-            if (project.tracks.isEmpty()) {
-                Text("Record or import a layer to control its volume.", color = C.Text2, fontSize = 12.sp)
-            } else {
-                project.tracks.forEach { track ->
-                    var historyStarted by remember(track.id) { mutableStateOf(false) }
-                    val trackColor = C.TrackColors[track.colorIndex % C.TrackColors.size]
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(track.name, color = C.Text, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (track.muted) Text("MUTED", color = C.Danger, fontSize = 9.sp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("${(track.volume * 100).toInt()}%", color = trackColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Slider(
-                            value = track.volume,
-                            onValueChange = { value ->
-                                if (!historyStarted) { onBeginVolumeEdit(); historyStarted = true }
-                                onVolume(track.id, value)
-                            },
-                            onValueChangeFinished = { historyStarted = false },
-                            valueRange = 0f..1.5f,
-                            colors = SliderDefaults.colors(thumbColor = trackColor, activeTrackColor = trackColor, inactiveTrackColor = C.Surface3),
-                            modifier = Modifier.fillMaxWidth().height(30.dp)
-                        )
+            when {
+                recording -> Column(Modifier.width(60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Stop", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(2.dp))
+                    NextCircle(Icons.Default.Pause, "Stop recording", onRecord)
+                }
+                hasTracks -> Box(Modifier.width(60.dp), contentAlignment = Alignment.Center) { NextCircle(Icons.AutoMirrored.Filled.ArrowForward, "Export track and review", onNext) }
+                else -> Column(Modifier.width(60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Add Beat", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(2.dp))
+                    Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White).clickable(onClick = onAddBeat), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Add, "Add beat", tint = Color.Black, modifier = Modifier.size(26.dp))
                     }
                 }
             }
-            Text("Volume changes affect the live mix and exported audio. Input monitoring requires headphones to prevent feedback.", color = C.Text2, fontSize = 10.sp)
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF151518)).border(1.dp, Color(0xFF2B2B31), RoundedCornerShape(12.dp)).clickable(onClick = onAddFx),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Default.Add, "Add effect", tint = Color(0xFFDDDDE2), modifier = Modifier.size(20.dp)) }
+            if (effects.isEmpty()) {
+                Text("Add effects, then turn on Monitor to hear them", color = C.Text2, fontSize = 12.sp, maxLines = 1)
+            }
+            effects.forEach { d ->
+                Column(
+                    Modifier.width(54.dp).clip(RoundedCornerShape(10.dp)).clickable { onChip(d.key) }.padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF2A1830)).border(1.dp, ModeActiveFg.copy(alpha = .6f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(fxIcon(d.key), d.name, tint = ModeActiveFg, modifier = Modifier.size(20.dp)) }
+                    Text(d.tab, color = C.Text2, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectSettingsSheet(vm: OnionViewModel, p: Project, metronome: Boolean, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismiss, containerColor = C.Surface2) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Project settings", fontWeight = FontWeight.SemiBold, color = C.Text, fontSize = 18.sp)
-            LabeledSlider("Tempo", p.bpm.toFloat(), { vm.setBpm(p.id, it.toInt()) }, 40f..240f, "${p.bpm} BPM")
-            Text("Key", color = C.Text2, fontSize = 13.sp)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                KEYS.forEach { k -> FilterChip(p.musicalKey == k, { vm.setKey(p.id, k, p.scale) }, { Text(k) }) }
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SCALES.forEach { s -> FilterChip(p.scale == s, { vm.setKey(p.id, p.musicalKey, s) }, { Text(s) }) }
-            }
-            SwitchRow("Metronome", "Click track while recording", metronome) { vm.toggleMetronome() }
-        }
+private fun NextCircle(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clip(CircleShape).background(StudioPurple).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, desc, tint = Color(0xFF1A0A1F), modifier = Modifier.size(26.dp))
     }
 }
 
 @Composable
-fun SwitchRow(title: String, sub: String, on: Boolean, onToggle: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Text(title, color = C.Text); Text(sub, color = C.Text2, fontSize = 12.sp) }
-        Switch(on, { onToggle() }, colors = SwitchDefaults.colors(checkedTrackColor = C.AccentInk))
+private fun DockButton(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.width(60.dp).clip(RoundedCornerShape(16.dp)).background(if (active) Color(0xFF2A1830) else Color.Transparent).clickable(onClick = onClick).padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, label, tint = if (active) ModeActiveFg else Color.White, modifier = Modifier.size(28.dp))
+        Text(label, color = if (active) ModeActiveFg else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }

@@ -1,6 +1,8 @@
 package com.dfox.onion.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import com.dfox.onion.ui.studio.StudioToast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
@@ -58,9 +60,9 @@ fun OnionApp(vm: OnionViewModel) {
         else vm.notify("That project isn't on this device.")
     }
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = C.Bg,
-        snackbarHost = { SnackbarHost(snack) },
         contentWindowInsets = WindowInsets(0),
     ) { pad ->
         NavHost(nav, startDestination = Routes.Library, modifier = Modifier.padding(pad).fillMaxSize()) {
@@ -89,6 +91,10 @@ fun OnionApp(vm: OnionViewModel) {
             composable(Routes.Beats) { BeatsScreen(vm, onBack = { nav.popBackStack() }) }
             composable(Routes.Legal) { LegalScreen(onBack = { nav.popBackStack() }) }
         }
+    }
+
+    // Messages appear as the web build's toast: a dark pill at the top, under the status bar.
+    SnackbarHost(snack, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)) { data -> StudioToast(data.visuals.message) }
     }
 
     if (menu) ActionSheet(
