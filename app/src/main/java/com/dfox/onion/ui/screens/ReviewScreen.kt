@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.dfox.onion.audio.Mp3Encoder
 import com.dfox.onion.audio.mixMime
+import com.dfox.onion.export.MediaStorePublisher
 import com.dfox.onion.data.premiumFeatureLabels
 import com.dfox.onion.ui.components.*
 import com.dfox.onion.ui.theme.OnionColors as C
@@ -86,7 +87,10 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             when (job.state) {
                                 JobState.Queued -> TextButton(onClick = { vm.cancelExport(job.id) }) { Text("Cancel") }
-                                JobState.Ready -> TextButton(onClick = { vm.shareJob(job.id) }) { Text("Share") }
+                                JobState.Ready -> {
+                                    if (job.savedUri != null && !job.stems) TextButton(onClick = { vm.openSaved(job.id) }) { Text("Open") }
+                                    TextButton(onClick = { vm.shareJob(job.id) }) { Text("Share") }
+                                }
                                 JobState.Failed -> TextButton(onClick = { vm.retryExport(job.id) }) { Text("Retry") }
                                 JobState.Rendering -> Unit
                             }
@@ -100,9 +104,16 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
             val previewLabel = when { ui.previewRendering -> "Rendering preview…"; ui.previewPlaying -> "Stop preview"; else -> "Preview mix" }
             SubtleButton(previewLabel, { if (!ui.previewRendering) vm.togglePreview(id) }, Modifier.fillMaxWidth(), icon = if (ui.previewPlaying) Icons.Default.Stop else Icons.Default.PlayArrow)
             if (ui.previewRendering) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-            PrimaryButton(if (ui.exporting) "Export running. Queue another?" else "Save mix to device", { saveLauncher.launch("${name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").ifBlank { "Onion mix" }}.$format") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
+            val safeName = name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").ifBlank { "Onion mix" }
+            val toMusic = MediaStorePublisher.available
+            // Android 10+: one tap saves into Music/Onion (mixes) or Downloads/Onion (stems). The picker stays available for any other folder.
+            PrimaryButton(if (ui.exporting) "Export running. Queue another?" else if (toMusic) "Save mix to Music" else "Save mix to device",
+                { if (toMusic) { askNotifications(); vm.exportMix(id, format, publish = true) } else saveLauncher.launch("$safeName.$format") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
+            if (toMusic) SubtleButton("Save mix to another folder…", { saveLauncher.launch("$safeName.$format") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
             SubtleButton("Share rendered mix", { askNotifications(); vm.exportMix(id, format) }, Modifier.fillMaxWidth(), icon = Icons.Default.IosShare)
-            SubtleButton("Save stems (zip, one file per track)", { stemsSaveLauncher.launch("${name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").ifBlank { "Onion mix" }}-stems.zip") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
+            SubtleButton(if (toMusic) "Save stems to Downloads (zip, one file per track)" else "Save stems (zip, one file per track)",
+                { if (toMusic) { askNotifications(); vm.exportStems(id, format, publish = true) } else stemsSaveLauncher.launch("$safeName-stems.zip") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
+            if (toMusic) SubtleButton("Save stems to another folder…", { stemsSaveLauncher.launch("$safeName-stems.zip") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
             SubtleButton("Share stems", { askNotifications(); vm.exportStems(id, format) }, Modifier.fillMaxWidth(), icon = Icons.Default.IosShare)
             SubtleButton("Export editable project (.dfox)", { vm.exportDfox(id) }, Modifier.fillMaxWidth(), icon = Icons.Default.Archive)
             if (p.premiumUsed && ui.proPlan == null) PrimaryButton("Unlock Pro to export", onPro, Modifier.fillMaxWidth(), icon = Icons.Default.WorkspacePremium)

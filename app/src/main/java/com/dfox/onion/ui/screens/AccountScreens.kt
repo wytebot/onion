@@ -139,7 +139,7 @@ fun SettingsScreen(vm: OnionViewModel, onBack: () -> Unit, onPro: () -> Unit, on
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         OnionTopBar("Settings", onBack = onBack)
         Text("Version ${com.dfox.onion.BuildConfig.VERSION_NAME} (${com.dfox.onion.BuildConfig.VERSION_CODE})", Modifier.fillMaxWidth().padding(8.dp), color = C.Text3, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        ListRow(Icons.Default.Headphones, "Audio & latency", { info = "Audio & latency" to "Use wired headphones for the lowest monitoring delay. Android devices and Bluetooth routes differ in latency. Pick a supported input and close other apps that use the microphone." })
+        ListRow(Icons.Default.Headphones, "Audio & latency", { info = "Audio & latency" to "Use wired or USB headphones for live monitoring; Bluetooth adds 150–300 ms, so Onion keeps monitoring off over Bluetooth and shifts takes by an estimate of the delay. Android devices differ in latency. Pick a supported input and close other apps that use the microphone." })
         ListRow(Icons.Default.Vibration, "Haptic feedback: ${if (ui.hapticsOn) "On" else "Off"}", vm::toggleHaptics)
         ListRow(Icons.Default.Timer, when { ui.calibrating -> "Calibrating… keep quiet"; ui.latencyMs != null -> "Calibrate mic timing (${ui.latencyMs!!.toInt()} ms)"; else -> "Calibrate mic timing" }, { if (!ui.calibrating) calibInfo = true })
         ListRow(Icons.Default.WorkspacePremium, "Onion Pro", onPro)
@@ -162,7 +162,7 @@ fun SettingsScreen(vm: OnionViewModel, onBack: () -> Unit, onPro: () -> Unit, on
         onDismissRequest = { calibInfo = false },
         containerColor = C.Surface2,
         title = { Text("Calibrate mic timing", color = C.Text) },
-        text = { Text("Unplug headphones, raise the volume and hold the phone still in a quiet room. Onion plays six short clicks through the speaker and times how long they take to come back through the mic (about 3 seconds). Recorded takes are then shifted by that amount so they line up with the beat. The result is for the phone's own speaker and mic; Bluetooth headphones add more delay.", color = C.Text2) },
+        text = { Text("Disconnect headphones (wired or Bluetooth), raise the volume and hold the phone still in a quiet room. Onion plays six short clicks through the speaker and times how long they take to come back through the mic (about 3 seconds). Recorded takes are then shifted by that amount so they line up with the beat. The result is for the phone's own speaker and mic; Onion adds an estimate on top when Bluetooth headphones are used.", color = C.Text2) },
         confirmButton = { TextButton({
             calibInfo = false
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.calibrateMic()
@@ -201,5 +201,8 @@ fun LegalScreen(onBack: () -> Unit) {
                 runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.LEGAL_BASE_URL + file))) }
             })
         }
+        ListRow(Icons.Default.Mail, "Contact support (wytetechcompany@gmail.com)", {
+            runCatching { ctx.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:wytetechcompany@gmail.com?subject=" + Uri.encode("Onion support")))) }
+        })
     }
 }

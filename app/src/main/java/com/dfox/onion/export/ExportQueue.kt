@@ -22,6 +22,10 @@ data class ExportJob(
     val message: String? = null,
     val applied: Boolean = false,
     val createdAt: Long,
+    /** Save into shared storage (Music or Downloads) as soon as the render finishes, even if the app was closed meanwhile. */
+    val publish: Boolean = false,
+    /** content:// URI of the published copy, once it exists. */
+    val savedUri: String? = null,
 ) {
     val active: Boolean get() = state == JobState.Queued || state == JobState.Rendering
 }
@@ -60,7 +64,9 @@ object ExportQueueLogic {
 fun ExportJob.statusLine(): String = when (state) {
     JobState.Queued -> "Export queued. It runs in the background."
     JobState.Rendering -> "Exporting in the background…"
-    JobState.Ready -> "Last export ready (${if (stems) "stems zip" else format.uppercase()})"
+    JobState.Ready -> if (savedUri != null) "Saved to ${PublishNames.placeLabel(stems)} (${if (stems) "stems zip" else format.uppercase()})"
+        else if (publish) "Export ready, but it couldn't be saved to ${PublishNames.placeLabel(stems)}. Share it instead."
+        else "Last export ready (${if (stems) "stems zip" else format.uppercase()})"
     JobState.Failed -> message ?: "Export failed"
 }
 
@@ -128,8 +134,8 @@ object ExportHub {
         for (j in list) arr.put(JSONObject().apply {
             put("id", j.id); put("projectId", j.projectId); put("projectName", j.projectName)
             put("format", j.format); put("stems", j.stems); put("state", j.state.name)
-            put("attempts", j.attempts); put("applied", j.applied); put("createdAt", j.createdAt)
-            j.file?.let { put("file", it) }; j.message?.let { put("message", it) }
+            put("attempts", j.attempts); put("applied", j.applied); put("createdAt", j.createdAt); put("publish", j.publish)
+            j.file?.let { put("file", it) }; j.message?.let { put("message", it) }; j.savedUri?.let { put("savedUri", it) }
         })
         val tmp = File(f.parentFile, "${f.name}.tmp")
         runCatching { tmp.writeText(arr.toString()); if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) } }
@@ -146,6 +152,7 @@ object ExportHub {
                     format = o.getString("format"), stems = o.getBoolean("stems"), state = JobState.valueOf(o.getString("state")),
                     attempts = o.optInt("attempts"), applied = o.optBoolean("applied"), createdAt = o.getLong("createdAt"),
                     file = o.optString("file").takeIf { it.isNotEmpty() }, message = o.optString("message").takeIf { it.isNotEmpty() },
+                    publish = o.optBoolean("publish"), savedUri = o.optString("savedUri").takeIf { it.isNotEmpty() },
                 )
             }
         } catch (e: Exception) {

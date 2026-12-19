@@ -6,6 +6,7 @@ import com.dfox.onion.account.BillingApi
 import com.dfox.onion.audio.AacEncoder
 import com.dfox.onion.audio.AudioHost
 import com.dfox.onion.audio.Mp3Encoder
+import com.dfox.onion.audio.OfflineRenderer
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.ProjectStore
 import com.dfox.onion.data.audibleStemTracks
@@ -19,6 +20,9 @@ import java.util.zip.ZipOutputStream
 /**
  * Renders one export job from the project saved on disk. Runs in ExportService, so it must not depend on any
  * Activity or ViewModel. Returns the job in state Ready (with [ExportJob.file]) or Failed (with a message).
+ *
+ * The render uses its own offline context, so it never touches the live Studio engine: playback and recording
+ * continue while an export runs, and the open project is not replaced.
  */
 object ExportRunner {
     suspend fun run(ctx: Context, job: ExportJob): ExportJob {
@@ -40,24 +44,21 @@ object ExportRunner {
         val audible = if (job.stems) audibleStemTracks(p.tracks) else p.tracks.filter { it.audioFile != null }
         if (audible.isEmpty()) return failed("Nothing audible to export.")
 
-        val engine = AudioHost.engine
         val dir = store.exportDir()
         val base = "${p.name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().ifEmpty { "onion-mix" }.take(60)}-${job.id.take(6)}"
 
-        // Shared with preview renders: both use the one offline renderer. Loading must happen on the main thread.
+        // Shared with preview renders so heavy CPU work runs one at a time. Playback and recording are not held here.
+        val rate = AudioHost.offlineRate()
         return AudioHost.renderLock.withLock {
-            AudioHost.ensureOutput()   // the native output may have been released while idle
-            withContext(Dispatchers.Main.immediate) { engine.load(p) }
-            val out = if (job.stems) renderStems(p, job.format, base, dir) else renderMix(job.format, base, dir)
+            val out = if (job.stems) renderStems(p, rate, job.format, base, dir) else renderMix(p, rate, job.format, base, dir)
             if (out == null) failed("Export failed. Check there is free storage, then tap Retry.")
             else job.copy(state = JobState.Ready, file = out.absolutePath, message = null)
         }
     }
 
-    private suspend fun renderMix(ext: String, base: String, dir: File): File? {
-        val engine = AudioHost.engine
+    private suspend fun renderMix(p: Project, rate: Int, ext: String, base: String, dir: File): File? {
         val wav = File(dir, if (ext == "wav") "$base.wav" else "$base.render.wav")
-        if (engine.exportMix(wav) == null) { wav.delete(); return null }
+        if (OfflineRenderer.renderMix(p, rate, wav) == null) { wav.delete(); return null }
         if (ext == "wav") return wav
         val out = File(dir, "$base.$ext")
         val ok = encodeTo(wav, ext, out)
@@ -66,8 +67,7 @@ object ExportRunner {
     }
 
     /** One file per audible track in [ext], zipped as "<base>-stems.zip". Partial output is removed on failure. */
-    private suspend fun renderStems(p: Project, ext: String, base: String, dir: File): File? {
-        val engine = AudioHost.engine
+    private suspend fun renderStems(p: Project, rate: Int, ext: String, base: String, dir: File): File? {
         val stemDir = File(dir, "$base-stems").apply { deleteRecursively(); mkdirs() }
         try {
             val files = mutableListOf<File>()
@@ -75,7 +75,7 @@ object ExportRunner {
                 val label = t.name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().ifEmpty { "track" }.take(40)
                 val stemBase = "%02d-%s".format(i + 1, label)
                 val wav = File(stemDir, "$stemBase.wav")
-                if (engine.exportStem(t.id, wav) == null) { wav.delete(); return null }
+                if (OfflineRenderer.renderStem(p, rate, t.id, wav) == null) { wav.delete(); return null }
                 if (ext == "wav") { files += wav; continue }
                 val out = File(stemDir, "$stemBase.$ext")
                 val ok = encodeTo(wav, ext, out)

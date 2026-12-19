@@ -88,10 +88,10 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
                     FilterChip(st.enabled && st.preset == name, { vm.applyPreset(id, track.id, def.key, name) }, { Text(name) })
                 }
             }
-            LabeledSlider("Amount", st.amount.toFloat(), { vm.setEffectAmount(id, track.id, def.key, it.toInt()) }, 0f..100f, "${st.amount}%")
+            LabeledSlider("Amount", valueToSlider(st.amount, fxAmountTapered(def.key)), { vm.setEffectAmount(id, track.id, def.key, sliderToValue(it, fxAmountTapered(def.key))) }, 0f..100f, "${st.amount}%")
             if (def.key in MIXABLE_FX) {
                 val mixNow = st.mix ?: DEFAULT_MIX[def.key] ?: 100
-                LabeledSlider("Mix", mixNow.toFloat(), { vm.setEffectMix(id, track.id, def.key, it.toInt()) }, 0f..100f, "$mixNow%")
+                LabeledSlider("Mix", valueToSlider(mixNow), { vm.setEffectMix(id, track.id, def.key, sliderToValue(it)) }, 0f..100f, "$mixNow%")
             }
         }
         Spacer(Modifier.height(16.dp))

@@ -34,6 +34,20 @@ class ProjectStore(private val context: Context) {
         File(context.filesDir, "audio/$id").deleteRecursively()
     }
 
+    /**
+     * Deletes audio nothing refers to (see [OrphanAudio]). [history] is the project plus its undo/redo snapshots. Files touched within
+     * [graceMs] are left alone: a take being written or an import/bake in flight isn't in any project yet. Returns bytes freed.
+     */
+    suspend fun collectOrphans(projectId: String, history: Collection<Project>, graceMs: Long = 10 * 60_000L): Long = withContext(Dispatchers.IO) {
+        val folder = File(context.filesDir, "audio/$projectId")
+        val files = folder.listFiles { f -> f.isFile }.orEmpty()
+        val now = System.currentTimeMillis()
+        val doomed = OrphanAudio.orphans(files.map { it.name }, OrphanAudio.referencedNames(history)).toSet()
+        var freed = 0L
+        for (f in files) if (f.name in doomed && now - f.lastModified() > graceMs) { val n = f.length(); if (f.delete()) freed += n }
+        freed
+    }
+
     // ---- JSON mapping ----
     private fun fxTo(m: Map<String, EffectState>) = JSONObject().also { o ->
         m.forEach { (k, v) -> o.put(k, JSONObject().put("on", v.enabled).put("amt", v.amount).put("preset", v.preset ?: JSONObject.NULL).put("mix", v.mix ?: JSONObject.NULL)) }

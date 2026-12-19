@@ -26,6 +26,7 @@ class SwitchingAudioEngine : AudioEngine {
     private var metronome = false
     private var bpm = 120
     private var latency: Float? = null
+    private var routeLatency = 0f
 
     init { observe(delegate) }
 
@@ -42,6 +43,7 @@ class SwitchingAudioEngine : AudioEngine {
         monitor.let(engine::setMonitor)
         engine.setMetronome(metronome, bpm)
         engine.setLatencyMs(latency)
+        engine.setRouteLatencyMs(routeLatency)
         lastProject?.let(engine::load)
     }
 
@@ -57,7 +59,6 @@ class SwitchingAudioEngine : AudioEngine {
     override fun stopRecording(): RecordedTake = delegate.stopRecording()
     override suspend fun calibrate(): Float? = delegate.calibrate()
     override fun setLatencyMs(ms: Float?) { latency = ms; delegate.setLatencyMs(ms) }
-    override suspend fun exportMix(out: java.io.File): Float? = delegate.exportMix(out)
-    override suspend fun exportStem(trackId: String, out: java.io.File): Float? = delegate.exportStem(trackId, out)
+    override fun setRouteLatencyMs(ms: Float) { routeLatency = ms; delegate.setRouteLatencyMs(ms) }
     override fun release() { stateJob?.cancel(); scope.cancel(); delegate.release() }
 }

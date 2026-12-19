@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Runs queued exports in the background as a foreground service (dataSync), so an export keeps going after the user
@@ -47,10 +48,11 @@ class ExportService : Service() {
                 } catch (t: Throwable) {
                     job.copy(state = JobState.Failed, message = "Export failed: ${t.message ?: "unknown error"}")
                 }
-                ExportHub.update(job.id) { result }
-                when (result.state) {
-                    JobState.Ready -> ExportNotifications.ready(this, result)
-                    JobState.Failed -> ExportNotifications.failed(this, result)
+                val finished = publishIfAsked(result)
+                ExportHub.update(job.id) { finished }
+                when (finished.state) {
+                    JobState.Ready -> ExportNotifications.ready(this, finished)
+                    JobState.Failed -> ExportNotifications.failed(this, finished)
                     else -> Unit
                 }
             }
@@ -58,6 +60,14 @@ class ExportService : Service() {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    /** Copies a finished render into Music or Downloads when the job asked for it. The file in app storage stays, so Share still works if this fails. */
+    private suspend fun publishIfAsked(job: ExportJob): ExportJob {
+        val f = job.file?.let { java.io.File(it) }
+        if (job.state != JobState.Ready || !job.publish || f == null) return job
+        val uri = withContext(Dispatchers.IO) { MediaStorePublisher.publish(applicationContext, f, job.projectName, job.format, job.stems) }
+        return if (uri != null) job.copy(savedUri = uri.toString()) else job
     }
 
     companion object {

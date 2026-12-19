@@ -52,7 +52,6 @@ class StubAudioEngine : AudioEngine {
 
     override suspend fun calibrate(): Float? = null
     override fun setLatencyMs(ms: Float?) {}
-    override suspend fun exportMix(out: java.io.File): Float? = null
-    override suspend fun exportStem(trackId: String, out: java.io.File): Float? = null
+    override fun setRouteLatencyMs(ms: Float) {}
     override fun release() { scope.cancel() }
 }

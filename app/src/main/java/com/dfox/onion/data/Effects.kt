@@ -51,6 +51,25 @@ val FxDef.native: Boolean get() = true
 
 fun fxDef(key: String): FxDef = EFFECTS.first { it.key == key }
 
+/**
+ * Slider response, like a volume fader: a short move already makes a clear difference.
+ * The stored Amount/Mix stays a plain 0..100 value (presets and genre cards are tuned to it); only the slider is bent, so a thumb at 10% means 32%,
+ * at 25% means 50%, at 50% means 71%. Effects whose Amount is a pitch/frequency/rate (ring mods, sweeps, voice characters, wah, high-pass) keep a straight slider.
+ */
+private val STRAIGHT_AMOUNT_FX = setOf("pitch", "highpass", "ringRobot", "ringBell", "ringTremor", "sweepLow", "sweepBand", "sweepTide", "voiceHigh", "voiceBaby", "autowah")
+private const val SLIDER_CURVE = 0.5f
+fun fxAmountTapered(key: String) = key !in STRAIGHT_AMOUNT_FX
+/** Slider thumb position (0..100) -> stored value (0..100). */
+fun sliderToValue(pos: Float, tapered: Boolean = true): Int {
+    val p = (pos / 100f).coerceIn(0f, 1f)
+    return Math.round(100f * (if (tapered) Math.pow(p.toDouble(), SLIDER_CURVE.toDouble()).toFloat() else p))
+}
+/** Stored value (0..100) -> slider thumb position (0..100). */
+fun valueToSlider(value: Int, tapered: Boolean = true): Float {
+    val v = (value / 100f).coerceIn(0f, 1f)
+    return 100f * (if (tapered) Math.pow(v.toDouble(), 1.0 / SLIDER_CURVE).toFloat() else v)
+}
+
 /** Genre starting points (the web app's 17 production profiles). The real parameter maps are ported in milestone 3. */
 val GENRES = listOf(
     "Afrobeats", "Amapiano", "Rap", "Trap", "R&B", "Gospel", "Acoustic", "Pop", "Spoken",
@@ -100,14 +119,14 @@ val PHONE_PRO_CARDS = listOf(
 )
 
 val HELP_TOPICS: List<Pair<String, String>> = listOf(
-    "Recording" to "Record from your microphone. If the project already has tracks they play along so you can sing over them. Wired headphones are the most reliable option.",
+    "Recording" to "Record from your microphone. If the project already has tracks they play along so you can sing over them. Wired headphones are the most reliable option; Bluetooth delays the beat you hear.",
     "Adding a beat" to "Import an instrumental or backing track from your device.",
     "Vocal polish" to "Analyses the selected vocal take and applies a gentle starting chain for EQ, dynamics, gating and room. You can adjust or bypass every stage afterwards.",
     "Choir studio" to "Turn the selected vocal take into a double, triple or bigger stack. Every harmony voice becomes its own track, timed exactly with the original, so you can mix and edit each one.",
     "Exporting a mix" to "Render the full session, respecting mute and solo, to an audio file on your device.",
     "Project archives" to "Package every original audio track and the project settings into a portable .dfox archive you can re-import later.",
     "Presets" to "Apply a genre starting point to the selected track. You can still adjust every effect afterwards.",
-    "Input monitoring" to "Hear your microphone through your headphones while you record. Use headphones to avoid feedback.",
+    "Input monitoring" to "Hear your microphone through your headphones while you record. Use wired or USB headphones: it avoids feedback, and Bluetooth is too slow to monitor live.",
 )
 
 val LEGAL_DOCS: List<Pair<String, String>> = listOf(

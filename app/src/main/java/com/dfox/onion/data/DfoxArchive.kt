@@ -28,10 +28,13 @@ object DfoxArchive {
         val withAudio = p.tracks.mapIndexedNotNull { i, t -> t.audioFile?.let { f -> File(f).takeIf { it.isFile }?.let { Triple(i, t, it) } } }
         for ((i, t, _) in withAudio) {
             val fx = JSONObject()
-            for ((k, e) in t.effects) fx.put(k, JSONObject().put("enabled", e.enabled).put("amount", e.amount).put("mix", DEFAULT_MIX[k] ?: 100).put("preset", e.preset ?: JSONObject.NULL))
+            for ((k, e) in t.effects) fx.put(k, JSONObject().put("enabled", e.enabled).put("amount", e.amount).put("mix", e.mix ?: DEFAULT_MIX[k] ?: 100).put("preset", e.preset ?: JSONObject.NULL))
             tracks.put(JSONObject().put("id", t.id).put("name", t.name).put("kind", t.kind.name.lowercase())
                 .put("volume", t.volume.toDouble()).put("pan", t.pan.toDouble()).put("muted", t.muted).put("solo", t.solo)
-                .put("offsetMs", t.offsetMs).put("premium", premiumToJson(t.premiumUses)).put("effects", fx).put("audio", "audio/track-$i-clip-0.wav"))
+                .put("offsetMs", t.offsetMs)
+                .put("trimStartMs", t.trimStartMs).put("trimEndMs", t.trimEndMs).put("fadeInMs", t.fadeInMs).put("fadeOutMs", t.fadeOutMs)
+                .put("automationEnabled", t.automationEnabled).put("automationStartVolume", t.automationStartVolume.toDouble()).put("automationEndVolume", t.automationEndVolume.toDouble())
+                .put("premium", premiumToJson(t.premiumUses)).put("effects", fx).put("audio", "audio/track-$i-clip-0.wav"))
         }
         val manifest = JSONObject().put("format", "DFoxProject").put("version", 2).put("name", p.name).put("updated", p.updated)
             .put("musicalKey", p.musicalKey).put("musicalScale", p.scale).put("bpm", p.bpm).put("lyrics", p.lyrics).put("premiumUsed", p.premiumUsed).put("premiumLegacy", premiumToJson(p.premiumLegacy)).put("tracks", tracks)
@@ -81,15 +84,28 @@ object DfoxArchive {
             val fx = HashMap<String, EffectState>()
             t.optJSONObject("effects")?.let { o ->
                 for (k in o.keys()) o.optJSONObject(k)?.let { e ->
-                    fx[k] = EffectState(e.optBoolean("enabled"), e.optDouble("amount", 50.0).toInt().coerceIn(0, 100), e.optString("preset").takeIf { s -> s.isNotEmpty() && !e.isNull("preset") })
+                    // A mix equal to the web default means "the effect's own default", exactly what the app stores as null; anything else is the user's choice.
+                    val mix = if (e.isNull("mix") || !e.has("mix")) null else e.optDouble("mix").toInt().coerceIn(0, 100).takeIf { m -> m != (DEFAULT_MIX[k] ?: 100) }
+                    fx[k] = EffectState(e.optBoolean("enabled"), e.optDouble("amount", 50.0).toInt().coerceIn(0, 100), e.optString("preset").takeIf { s -> s.isNotEmpty() && !e.isNull("preset") }, mix)
                 }
             }
+            // Clip edits: same limits the editor applies (cropClip), so a hand-edited or web archive can't produce an impossible clip.
+            val maxMs = (dur * 1000f).toInt().coerceAtLeast(0)
+            val trimStart = t.optInt("trimStartMs", 0).coerceIn(0, maxMs)
+            val trimEnd = t.optInt("trimEndMs", 0).coerceIn(0, (maxMs - trimStart - 10).coerceAtLeast(0))
+            val avail = (maxMs - trimStart - trimEnd).coerceAtLeast(0)
+            val fadeIn = t.optInt("fadeInMs", 0).coerceIn(0, minOf(2000, avail))
+            val fadeOut = t.optInt("fadeOutMs", 0).coerceIn(0, minOf(2000, (avail - fadeIn).coerceAtLeast(0)))
             tracks += Track(
                 id = uid(), name = t.optString("name", "Track ${i + 1}").take(128),
                 kind = when (t.optString("kind")) { "beat" -> TrackKind.Beat; "choir" -> TrackKind.Choir; else -> TrackKind.Vocal },
                 colorIndex = tracks.size % 6, durationSec = dur, audioFile = f.absolutePath,
                 volume = t.optDouble("volume", 1.0).toFloat().coerceIn(0f, 2f), pan = t.optDouble("pan", 0.0).toFloat().coerceIn(-1f, 1f),
-                muted = t.optBoolean("muted"), solo = t.optBoolean("solo"), offsetMs = t.optInt("offsetMs").coerceIn(-2000, 2000), effects = fx,
+                muted = t.optBoolean("muted"), solo = t.optBoolean("solo"), offsetMs = t.optInt("offsetMs").coerceIn(-2000, 600_000), effects = fx,
+                trimStartMs = trimStart, trimEndMs = trimEnd, fadeInMs = fadeIn, fadeOutMs = fadeOut,
+                automationEnabled = t.optBoolean("automationEnabled", false),
+                automationStartVolume = t.optDouble("automationStartVolume", 1.0).toFloat().coerceIn(0f, 1.5f),
+                automationEndVolume = t.optDouble("automationEndVolume", 1.0).toFloat().coerceIn(0f, 1.5f),
                 // Chain uses stay with the track. Render uses are baked into the archived audio and the untouched take is not archived, so they move to the project level.
                 premiumUses = premiumFromJson(t.optJSONArray("premium")).filter { it.kind == PremiumKind.Chain },
             )

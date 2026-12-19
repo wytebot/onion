@@ -55,7 +55,7 @@ object ExportNotifications {
     @SuppressLint("MissingPermission")
     fun ready(ctx: Context, job: ExportJob) {
         if (!canPost(ctx)) return
-        val n = base(ctx, job.projectId).setContentTitle("Export ready").setContentText("${job.projectName} is ready. Open Onion to share or save it.").setAutoCancel(true).build()
+        val n = base(ctx, job.projectId).setContentTitle("Export ready").setContentText(if (job.savedUri != null) "${job.projectName} was saved to ${PublishNames.placeLabel(job.stems)}." else "${job.projectName} is ready. Open Onion to share or save it.").setAutoCancel(true).build()
         NotificationManagerCompat.from(ctx).notify(job.id.hashCode(), n)
     }
 
