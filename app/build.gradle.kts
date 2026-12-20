@@ -9,6 +9,30 @@ plugins {
 val releaseKeystore: String? = (project.findProperty("onion.keystoreFile") as String?) ?: System.getenv("ONION_KEYSTORE_FILE")
 fun releaseSecret(prop: String, env: String): String? = (project.findProperty(prop) as String?) ?: System.getenv(env)
 
+// A release build must be signed with a real keystore and its passwords, or it is refused before anything compiles.
+// Covers every task that produces a release artifact (assemble, bundle, install, package), not only the two names above.
+val rootProjectRef = project
+gradle.taskGraph.whenReady {
+    val releaseRequested = allTasks.any { t ->
+        t.project == rootProjectRef && t.name.endsWith("Release") &&
+            listOf("assemble", "bundle", "install", "package").any { t.name.startsWith(it) }
+    }
+    if (releaseRequested) {
+        val problems = mutableListOf<String>()
+        val ks = releaseKeystore?.takeIf { it.isNotBlank() }
+        if (ks == null) problems += "set onion.keystoreFile in gradle.properties or ONION_KEYSTORE_FILE in the environment"
+        else {
+            val f = rootProjectRef.file(ks)
+            if (!f.isFile || f.length() == 0L) problems += "keystore file is missing or empty: $ks"
+        }
+        if (releaseSecret("onion.keystorePassword", "ONION_KEYSTORE_PASSWORD").isNullOrBlank()) problems += "ONION_KEYSTORE_PASSWORD is not set"
+        if (releaseSecret("onion.keyAlias", "ONION_KEY_ALIAS").isNullOrBlank()) problems += "ONION_KEY_ALIAS is not set"
+        if (releaseSecret("onion.keyPassword", "ONION_KEY_PASSWORD").isNullOrBlank()) problems += "ONION_KEY_PASSWORD is not set"
+        if (problems.isNotEmpty())
+            throw GradleException("Release build refused, it would be unsigned or unusable:\n  - " + problems.joinToString("\n  - ") + "\nNever commit the keystore or its passwords.")
+    }
+}
+
 // Firebase config. The app expects google-services.json (or google.json) in the PROJECT ROOT, next to settings.gradle.kts.
 // The Firebase web API key and the Google web client id are read from it, so they are no longer copied by hand.
 // gradle.properties (onion.firebaseApiKey / onion.googleWebClientId) is only a fallback for debug and CI builds without the file.
@@ -62,12 +86,6 @@ android {
     buildTypes {
         release {
             signingConfig = if (releaseKeystore.isNullOrBlank()) null else signingConfigs.getByName("release")
-            if (releaseKeystore.isNullOrBlank()) {
-                gradle.taskGraph.whenReady {
-                    if (hasTask(":app:assembleRelease") || hasTask(":app:bundleRelease"))
-                        throw GradleException("Set onion.keystoreFile (or ONION_KEYSTORE_FILE) to sign the release build. Never commit the keystore or its passwords.")
-                }
-            }
             if (defaultConfig.buildConfigFields["LEGAL_BASE_URL"]?.value?.contains("YOUR-DOMAIN") == true) {
                 // Fail loudly rather than ship a release with dead legal links.
                 gradle.taskGraph.whenReady {

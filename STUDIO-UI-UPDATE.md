@@ -16,7 +16,7 @@ Add Beat button) with the track's effect icons underneath, top toast instead of 
 
 ## Gestures (from the web build)
 - Tap a clip: select it and open its menu (Snap to start, Time Shift, Fade, Split, Merge, Copy, Paste at playhead,
-  De-esser, Denoise Voice, Auto Key Corrector, More, Remove). Items ignore taps for 500 ms; scrolling or tapping elsewhere closes it.
+  De-esser, More, Remove). Items ignore taps for 500 ms; scrolling or tapping elsewhere closes it.
 - Long-press a clip, then drag: move it. Haptic on lift, ghost outline at the old position, the view auto-scrolls near the edges,
   Snap to Grid is honoured. One undo step on release.
 - Selected clip shows white handles: drag to trim. Crop mode (toolbar) shows handles on every clip plus the dimmed cut-off audio, so it can be dragged back.
