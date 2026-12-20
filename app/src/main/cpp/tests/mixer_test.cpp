@@ -23,8 +23,20 @@ int main() {
     std::vector<int16_t> zeroPcm(16,10000);
     Mixer zero(48000); zero.setTrack(track("z",zeroPcm,0.f,0.f)); require(std::fabs(first(zero)) < .000001f, "zero volume must be silent");
     std::vector<int16_t> hotPcm(16,10000);
-    Mixer hot(48000); hot.setTrack(track("h",hotPcm,1.5f,0.f)); float h=first(hot);
-    require(std::fabs(h - 10000.f/32768.f*1.5f) < .0001f, "150 percent fader gain");
+    Mixer hot(48000); hot.setTrack(track("h",hotPcm,kFaderMaxLinear,0.f)); float h=first(hot);
+    require(std::fabs(h - 10000.f/32768.f*kFaderMaxLinear) < .0002f, "+9 dB fader gain");
+    // The gain request above +18 dB is clamped to kTrackGainMaxLinear. A quiet source keeps the master limiter out of the way
+    // (its knee is about -0.45 dBFS), so the output shows the clamped gain exactly.
+    std::vector<int16_t> overPcm(16,1000);
+    Mixer over(48000); over.setTrack(track("o",overPcm,50.f,0.f)); float ov=first(over);
+    require(std::fabs(ov - 1000.f/32768.f*kTrackGainMaxLinear) < .0002f, "a track gain above +18 dB (layer fader x clip volume) is clamped to +18 dB");
+    // A loud source pushed through the same clamped gain is limited, never allowed past full scale.
+    std::vector<int16_t> loudPcm(16,10000);
+    Mixer loud(48000); loud.setTrack(track("l2",loudPcm,50.f,0.f)); float lo=first(loud);
+    require(std::fabs(lo) <= 1.f, "a hot track is held inside full scale by the master limiter");
+    std::vector<int16_t> stackPcm(16,1000);
+    Mixer stack(48000); stack.setTrack(track("s",stackPcm,kFaderMaxLinear*kFaderMaxLinear,0.f)); float sk=first(stack);
+    require(std::fabs(sk - 1000.f/32768.f*kFaderMaxLinear*kFaderMaxLinear) < .0002f, "layer +9 dB and clip +9 dB stack to +18 dB");
     std::vector<int16_t> a(16,10000), b(16,10000);
     Mixer solo(48000); auto ta=track("a",a); auto tb=track("b",b); tb->solo=true; solo.setTrack(ta); solo.setTrack(tb);
     require(std::fabs(first(solo)-10000.f/32768.f) < .0001f, "solo must exclude non-solo tracks");
@@ -83,6 +95,6 @@ int main() {
         }
         require(std::fabs(outPeak - inPeak) / inPeak < 0.02f, "quiet tone between kicks must pass at unity");
     }
-    std::puts("mixer tests: centre/equal-power pan, hard pan, 0/150% gain, solo, snapshots, fader ramp, DC blocker, lookahead limiter PASS");
+    std::puts("mixer tests: centre/equal-power pan, hard pan, -inf..+9 dB gain, solo, snapshots, fader ramp, DC blocker, lookahead limiter PASS");
     return 0;
 }

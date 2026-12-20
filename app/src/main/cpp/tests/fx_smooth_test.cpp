@@ -22,7 +22,7 @@ struct Effect { std::string key; std::vector<std::string> presets; };
 const std::vector<Effect> kEffects = {
     {"compressor", {"Vocal leveler", "Gentle", "Vocal", "Rap punch", "Heavy", "Massive"}},
     {"eq", {"Vocal clarity", "Brightness", "Mid-range scoop", "Low and high boost", "Deep & clear", "Telephone", "Behind you"}},
-    {"echo", {"Right to left", "8th note bounce", "Resonant buzz", "Slinky", "Coin drop", "Slapback", "Dotted quarter", "Ping-pong", "Triplet bounce"}},
+    {"echo", {"Right to left", "8th note bounce", "Resonant buzz", "Slinky", "Coin drop", "Slapback", "Dotted quarter", "Ping-pong", "Triplet bounce", "Quarter note", "Sixteenth note"}},
     {"reverb", {"Stereo width", "Large hall", "Small club", "Long and narrow", "Cathedral", "Medium room"}},
     {"bass", {"Warmth", "Deep bass", "Bass lift", "Massive deep"}},
     {"chorus", {"Subtle double", "Wide chorus", "Thick vocal"}},
