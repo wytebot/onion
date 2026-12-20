@@ -36,8 +36,8 @@ All 35 effects in the catalogue are processed natively (`fx.cpp`, `vocal.cpp`; p
 ## Account & Pro
 Google sign-in uses Credential Manager and exchanges the token with Firebase over REST (no Firebase SDK). Pro status, checkout and account deletion follow BILLING-SERVER.md against `onion.apiBaseUrl` (default: the origin of `onion.legalBaseUrl`). Register this build's SHA-1 in Firebase (and the Play App Signing SHA-1 for store builds). Checkout opens in the browser and Pro is re-checked on app resume. Exports are not gated by Pro yet.
 
-## .dfox archives
-Review → "Export editable project (.dfox)" and Library → "Import .dfox" use the web app's archive layout (project.json + audio/*.wav). Imports keep the first clip of each web track and the effect settings; web-only fields are ignored.
+## .onion archives
+Review → "Export editable project (.onion)" and Library → "Import .onion" use the web app's archive layout (project.json + audio/*.wav). Imports keep the first clip of each web track and the effect settings; web-only fields are ignored.
 
 ## Native timeline editing
 

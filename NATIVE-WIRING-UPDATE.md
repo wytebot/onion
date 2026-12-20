@@ -7,7 +7,7 @@
 - Free Auto Level operation.
 - Auto tool sheet on the studio toolbar and corresponding clip/track menu actions; includes Auto Clean, Denoise Voice, Auto Key Corrector and Auto Level. Auto Fade is available in the clip/track action menu.
 - Ported premium one-tap FX cards from the web FX page, including bass/punch, reverb, delay, panning, telephone and pitch-correction cards. Free users can audition Pro cards; using a Pro card marks the project as premium-used.
-- Pro-use marker persisted in project JSON and .dfox archives. Final mix export is blocked for a premium-used project unless the server-verified Pro entitlement is active. Preview remains available.
+- Pro-use marker persisted in project JSON and .onion archives. Final mix export is blocked for a premium-used project unless the server-verified Pro entitlement is active. Preview remains available.
 - Pro pricing copied from the web plan table: $0.50 daily, $1 weekly, $3 monthly, $34 yearly; USD/NGN selection and server-supplied USD/NGN rate display. Checkout sends the selected currency to the existing billing endpoint. Pro is activated only by the authenticated billing status response.
 - Native preview transport and Android Storage Access Framework save-to-device export for WAV/M4A, plus share export.
 - Phone-first effect response: native DSP receives a stronger nonlinear amount and wet-mix curve while the stored slider values remain unchanged, avoiding Compose slider feedback jumps.

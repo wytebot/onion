@@ -16,12 +16,12 @@ Replaces the single `premiumUsed` boolean with a per-feature manifest.
 ## Persistence
 - Project JSON: per-track `premium` array + `premiumLegacy`; `premiumUsed` still written (derived) for compatibility.
 - Migration: an old project with `premiumUsed=true` and no manifest gets one Legacy row, so it stays gated.
-- `.dfox`: per-track `premium`, project `premiumLegacy`, and top-level `premiumUsed`. On import, chain rows stay on tracks; render rows move to project-level legacy rows (the untouched take isn't archived); a flag-only archive (web) becomes one Legacy row.
+- `.onion`: per-track `premium`, project `premiumLegacy`, and top-level `premiumUsed`. On import, chain rows stay on tracks; render rows move to project-level legacy rows (the untouched take isn't archived); a flag-only archive (web) becomes one Legacy row.
 
 ## Export gate
 `exportMix` still requires a fresh server `/api/billing/status` for any premium project; the manifest decides *whether* it is premium, and the failure message now names the Pro features used. Review screen lists them. Also removed a duplicated notify on save-to-device.
 
 ## Known limits
-- Gate is client-side by design; the server-verified entitlement is the real control. A hand-edited `.dfox` can drop its manifest.
+- Gate is client-side by design; the server-verified entitlement is the real control. A hand-edited `.onion` can drop its manifest.
 - Genre presets, free presets and Auto Level are not premium and are not recorded.
 - Not compiled in this environment (no Android SDK/Gradle here). `PremiumManifestTest` covers the reconcile logic; run `./gradlew testDebugUnitTest assembleDebug`.
