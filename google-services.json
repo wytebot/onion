@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "471764242426",
+    "project_id": "onion001",
+    "storage_bucket": "onion001.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:471764242426:android:e53f81184195ffca161e43",
+        "android_client_info": {
+          "package_name": "om.onion001.studio"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "471764242426-k2b0pqau5vr5akd5rb40ajjcm1et10gn.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "om.onion001.studio",
+            "certificate_hash": "47682fdb8dd5e41973af1aff98306f809ea542e3"
+          }
+        },
+        {
+          "client_id": "471764242426-129sr7u3v91tuv9lkbh9uno6hikrpnah.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBODuXBRIu82ZxJnGVSL6KW5LxYehDtmc8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "471764242426-129sr7u3v91tuv9lkbh9uno6hikrpnah.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
