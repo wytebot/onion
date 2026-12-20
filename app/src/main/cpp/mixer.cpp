@@ -149,7 +149,9 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 if (t->fx) t->fx->setTempo((float)bpm_.load(std::memory_order_relaxed));   // before the early-outs, so a muted track is current
                 if (t->frames == 0 || !t->data || t->mute.load(std::memory_order_relaxed)) continue;
                 if (anySolo && !t->solo.load(std::memory_order_relaxed)) continue;
-                const float vol = std::isfinite(t->volume.load(std::memory_order_relaxed)) ? std::max(0.f, std::min(1.5f, t->volume.load(std::memory_order_relaxed))) : 1.f;
+                const float fader = std::isfinite(t->volume.load(std::memory_order_relaxed)) ? std::max(0.f, std::min(1.5f, t->volume.load(std::memory_order_relaxed))) : 1.f;
+                const float lift = t->autoGain.load(std::memory_order_relaxed);
+                const float vol = fader * (std::isfinite(lift) && lift >= 1.f ? std::min(lift, 6.f) : 1.f);   // auto-level trim sits under the fader; 6x = the +15 dB cap
                 const float pan = std::isfinite(t->pan.load(std::memory_order_relaxed)) ? std::max(-1.f, std::min(1.f, t->pan.load(std::memory_order_relaxed))) : 0.f;
                 if (!t->gainInitialized) { t->smoothedVolume = vol; t->smoothedPan = pan; t->gainInitialized = true; }
                 float curVol = t->smoothedVolume, curPan = t->smoothedPan;

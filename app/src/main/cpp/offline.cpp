@@ -1,4 +1,5 @@
 #include "offline.h"
+#include "loudness.h"
 #include "wav.h"
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,14 @@ bool OfflineRender::setTrack(const std::string& id, const std::string& path, flo
     tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(), [&](const std::shared_ptr<Track>& e) { return e->id == id; }), tracks_.end());
     tracks_.push_back(std::move(t));
     return true;
+}
+
+float OfflineRender::setAutoLevel(const std::string& id, float targetDb) {
+    auto t = find(id);
+    if (!t || !t->data) return 0.f;
+    const float g = autoLevelGain(measurePcm16(t->data, t->frames, t->channels, rate_), targetDb);
+    t->autoGain.store(g, std::memory_order_relaxed);
+    return 20.f * std::log10(g);
 }
 
 void OfflineRender::setClipEdit(const std::string& id, int trimStartMs, int trimEndMs, int fadeInMs, int fadeOutMs) {

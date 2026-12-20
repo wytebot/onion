@@ -20,6 +20,8 @@ struct Track {
     int64_t frames = 0;
     std::atomic<float> volume{1.f};
     std::atomic<float> pan{0.f};
+    // Constant loudness trim measured when the audio was loaded (loudness.h). Never below 1; the fader still works on top of it.
+    std::atomic<float> autoGain{1.f};
     // Audio-render-thread-owned state; ramps fader/pan changes across the next block.
     float smoothedVolume = 1.f, smoothedPan = 0.f;
     bool gainInitialized = false;

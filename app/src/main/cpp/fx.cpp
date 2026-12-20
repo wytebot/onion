@@ -245,7 +245,7 @@ struct FxChain::Impl {
     Comp comp1, comp2, ds_comp, lim;
     Delay chA, chB, echoL, echoR, limA, limB;
     float echoTs = 0;                    // current echo time in frames; glides towards the tempo target
-    float lfoA = 0, lfoB = 0;
+    float lfoA = 0, lfoB = 0, lfoC = 0;
     Rev rvMain, rvSpring, rvDist;
     float revBoost = 1.f;
     float revEnvL = 0, revEnvR = 0;      // input level followers for the reverb image
@@ -321,12 +321,19 @@ struct FxChain::Impl {
     }
     void cfgBass(const Spec& s) {
         const float F = (float)fs, a = clampf(s.amount / 100.f, 0, 1);
+        // Four voicings, not four levels. Warmth: round low mids. Deep bass: weight around 75 to 110 Hz. Bass lift: punch around 160 to 220 Hz and brighter
+        // harmonics, so the bass is heard on small speakers. Massive deep: sub shelf near 55 Hz with a cleared low mid.
+        const Name& p = s.preset;
+        const bool deep = p == "Deep bass", lift = p == "Bass lift", massive = p == "Massive deep";
         bassBody.resize(3);
-        bassBody.s[0].set(T::LowShelf, F, 125, .72f, 2 + 5.5f * a); bassBody.s[1].set(T::Peak, F, 190, .82f, 1 + 4.5f * a); bassBody.s[2].set(T::Peak, F, 320, 1.05f, -(1 + 1.2f * a));
-        bassRumble.resize(1); bassRumble.s[0].set(T::HP, F, 75, .707f);
-        bassLo.resize(1); bassLo.s[0].set(T::LP, F, 160, .707f);
-        bassHp.resize(1); bassHp.s[0].set(T::HP, F, 140, .707f);
-        bassLp.resize(1); bassLp.s[0].set(T::LP, F, 350, .707f);
+        if (deep) { bassBody.s[0].set(T::LowShelf, F, 75, .72f, 3 + 8 * a); bassBody.s[1].set(T::Peak, F, 110, .9f, 1 + 4 * a); bassBody.s[2].set(T::Peak, F, 320, 1.05f, -(1.5f + 2 * a)); }
+        else if (lift) { bassBody.s[0].set(T::LowShelf, F, 100, .72f, 1.5f + 3.5f * a); bassBody.s[1].set(T::Peak, F, 165, 1.2f, 2.5f + 6 * a); bassBody.s[2].set(T::Peak, F, 230, 1.f, 1 + 3.5f * a); }
+        else if (massive) { bassBody.s[0].set(T::LowShelf, F, 55, .72f, 4 + 9 * a); bassBody.s[1].set(T::Peak, F, 90, .8f, 2 + 4 * a); bassBody.s[2].set(T::Peak, F, 300, 1.05f, -(2 + 3 * a)); }
+        else { bassBody.s[0].set(T::LowShelf, F, 125, .72f, 2 + 5.5f * a); bassBody.s[1].set(T::Peak, F, 190, .82f, 1 + 4.5f * a); bassBody.s[2].set(T::Peak, F, 320, 1.05f, -(1 + 1.2f * a)); }
+        bassRumble.resize(1); bassRumble.s[0].set(T::HP, F, massive ? 30.f : deep ? 38.f : 75.f, .707f);
+        bassLo.resize(1); bassLo.s[0].set(T::LP, F, lift ? 200.f : (deep || massive) ? 110.f : 160.f, .707f);
+        bassHp.resize(1); bassHp.s[0].set(T::HP, F, lift ? 180.f : massive ? 100.f : 140.f, .707f);
+        bassLp.resize(1); bassLp.s[0].set(T::LP, F, lift ? 520.f : massive ? 260.f : 350.f, .707f);
     }
     void cfgDeess(const Spec& s) {
         const Name& p = s.preset; const float a = clampf(s.amount, 0, 100);
@@ -348,8 +355,12 @@ struct FxChain::Impl {
         comp1.cfg((float)fs, sp.thr - (a - 50) * .08f, std::min(12.f, sp.ratio * (.75f + a / 200.f)), std::max(2.f, sp.knee - a * .06f), sp.att, sp.rel, sp.mk * clampf(a / 50.f, 0.f, 2.f));
         if (p == "Vocal leveler") comp2.cfg((float)fs, -16 - (a - 50) * .05f, 5, 6, .004f, .07f, 0); else comp2.cfg((float)fs, 0, 1, 0, .01f, .1f, 0);
     }
+    // Transparent peak: gentle, slow release, no added colour. Loudness catch: lower threshold and a hotter drive, so the level rises clearly.
+    // Firm ceiling: brick-wall, very fast release, and a soft clipper in front that shaves the peaks (audible edge, tightest ceiling).
     void cfgLimiter(const Spec& s) {
-        lim.cfg((float)fs, -1.5f, 20, 0, .001f, s.preset == "Transparent peak" ? .14f : .08f, -.5f);
+        if (s.preset == "Loudness catch") lim.cfg((float)fs, -5.5f, 20, 3, .001f, .10f, -.5f);
+        else if (s.preset == "Firm ceiling") lim.cfg((float)fs, -2.5f, 20, 0, .0005f, .035f, -.5f);
+        else lim.cfg((float)fs, -1.5f, 20, 0, .002f, .18f, -.5f);
     }
     void cfgSat(const Spec& s) {
         const Name& p = s.preset;
@@ -362,11 +373,16 @@ struct FxChain::Impl {
         struct RS { float t, pre, damp; };
         RS sp = {1.55f, .035f, .5f};                                                          // Medium room
         const Name& p = s.preset;
-        if (p == "Small club") sp = {.95f, .025f, .55f}; else if (p == "Large hall") sp = {4, .048f, .55f}; else if (p == "Cathedral") sp = {5.5f, .055f, .55f};
-        else if (p == "Long and narrow") sp = {2.8f, .018f, .55f}; else if (p == "Stereo width") sp = {2.0f, .012f, .45f};
+        // Each room has its own colour, not just its own length. Large hall: lively and fairly bright. Cathedral: very long, late and dark.
+        // Long and narrow: a band-limited, almost mono tail (see the width in processChunk). Stereo width: short, bright and spread wide.
+        float lp = 8500.f, hp = 330.f;
+        if (p == "Small club") sp = {.95f, .025f, .55f};
+        else if (p == "Large hall") { sp = {3.6f, .035f, .45f}; lp = 7500.f; hp = 260.f; }
+        else if (p == "Cathedral") { sp = {5.2f, .085f, .75f}; lp = 4500.f; hp = 200.f; }
+        else if (p == "Long and narrow") { sp = {2.8f, .018f, .55f}; lp = 4800.f; hp = 480.f; }
+        else if (p == "Stereo width") { sp = {2.0f, .012f, .35f}; lp = 11000.f; hp = 220.f; }
         const float amt = std::round(clampf(s.amount, 0, 100) / 10.f) * 10.f;
-        const bool dark = p == "Cathedral" || p == "Large hall" || p == "Long and narrow";
-        rvMain.setup(std::min(sp.t * (.7f + amt / 160.f), 6.f), sp.damp * .9f, sp.pre, dark ? 6500.f : 8500.f, 330.f);
+        rvMain.setup(std::min(sp.t * (.7f + amt / 160.f), 6.f), sp.damp * .9f, sp.pre, lp, hp);
     }
     void cfgSpring(const Spec& s) {
         float decay = 2.2f, dark = .35f; if (s.preset == "Dub tank") { decay = 3.2f; dark = .6f; } else if (s.preset == "Short spring") { decay = 1.1f; dark = .25f; }
@@ -381,7 +397,15 @@ struct FxChain::Impl {
     void cfgEcho(const Spec& s) {
         (void)s;
         fbLp.resize(1); fbHp.resize(1);
-        fbLp.s[0].set(T::LP, (float)fs, 3500, .707f); fbHp.s[0].set(T::HP, (float)fs, 180, .707f);
+        // The repeats are filtered differently per preset, so the presets differ in tone and not only in time.
+        const Name& p = s.preset; float lp = 3500.f, hp = 180.f;
+        if (p == "Resonant buzz") { lp = 2600.f; hp = 700.f; }          // narrow band: the repeats ring
+        else if (p == "Coin drop") { lp = 1700.f; hp = 320.f; }          // each repeat drops away dark and thin
+        else if (p == "Slapback") { lp = 7500.f; hp = 120.f; }           // one bright, close repeat
+        else if (p == "Dotted quarter") { lp = 2800.f; hp = 200.f; }     // ambient, dark tail
+        else if (p == "Triplet bounce") { lp = 5200.f; hp = 160.f; }
+        else if (p == "Slinky") { lp = 4200.f; hp = 220.f; }
+        fbLp.s[0].set(T::LP, (float)fs, lp, .707f); fbHp.s[0].set(T::HP, (float)fs, hp, .707f);
     }
 
     void cfgDepth(const Spec& s) {
@@ -389,19 +413,22 @@ struct FxChain::Impl {
         // Presets shape the tone: Smooth lead tames presence and air and compresses a little more;
         // Forward and warm adds body and presence.
         const Name& p = s.preset;
+        // Vocal depth: a cleared-out low mid with presence and air on top, so the voice steps forward of the beat.
+        // Smooth lead: tamed presence and air with a firmer, slower compressor. Forward and warm: body and a strong presence lift, light compression.
         const bool warm = p == "Forward and warm", smooth = p == "Smooth lead";
-        const float body = warm ? 1.2f * a : smooth ? -.6f * a : -1.5f * a;
-        const float pres = warm ? 3.f * a : smooth ? .8f * a : 1.8f * a;
-        const float air = warm ? .4f * a : smooth ? .1f * a : .7f * a;
-        const float ratio = smooth ? 1.3f : 1.f;
-        vdComp.cfg((float)fs, -18 - 10 * a, (2.2f + 2.8f * a) * ratio, 8, .012f, .11f, 1.2f * a);
-        vdBody.set(T::Peak, (float)fs, 260, .8f, body); vdPres.set(T::Peak, (float)fs, 2600, .85f, pres); vdAir.set(T::HighShelf, (float)fs, 9000, .7f, air);
+        const float body = warm ? 4.2f * a : smooth ? 1.5f * a : -5.f * a;
+        const float pres = warm ? 5.5f * a : smooth ? -3.5f * a : 3.5f * a;
+        const float air = warm ? 1.5f * a : smooth ? -4.5f * a : 3.f * a;
+        const float presHz = warm ? 2200.f : smooth ? 3400.f : 3000.f, bodyHz = warm ? 200.f : smooth ? 320.f : 280.f;
+        vdComp.cfg((float)fs, (smooth ? -24.f : warm ? -14.f : -18.f) - 10 * a, smooth ? 2.6f + 4.f * a : warm ? 1.8f + 1.4f * a : 2.2f + 2.8f * a, 8, smooth ? .02f : warm ? .008f : .012f, smooth ? .22f : warm ? .09f : .11f, 1.2f * a);
+        vdBody.set(T::Peak, (float)fs, bodyHz, .8f, body); vdPres.set(T::Peak, (float)fs, presHz, .85f, pres); vdAir.set(T::HighShelf, (float)fs, 9000, .7f, air);
     }
     void cfgParallel(const Spec& s) {
         float thr = -36, ratio = 12, att = .003f, rel = .15f;
         if (s.preset == "Heavy parallel") { thr = -46; ratio = 20; att = .001f; rel = .25f; } else if (s.preset == "Smooth glue") { thr = -28; ratio = 5; att = .012f; rel = .3f; }
         const float a = clampf(s.amount / 100.f, 0, 1);
-        parComp.cfg((float)fs, thr * a, 1 + (ratio - 1) * a, 6, att, rel, -thr * a * .35f);
+        const float c = .5f + .5f * a;   // at a low Amount the preset keeps half its threshold and ratio, so the three presets stay different (the blend still follows Amount)
+        parComp.cfg((float)fs, thr * c, 1 + (ratio - 1) * c, 6, att, rel, -thr * a * .35f);
     }
 
     void cfgKey(int k, const Spec& n) {
@@ -530,7 +557,7 @@ struct FxChain::Impl {
         for (auto& p : phAp) p[0].clear();
         for (float& v : ph) { v = 0; }
         envFast = envSlow = awEnv = 0; flFb[0] = flFb[1] = 0; vinNoiseLp = 0; popLeft = 0;
-        gateEnv = 0; lfoA = lfoB = 0;
+        gateEnv = 0; lfoA = lfoB = lfoC = 0;
         // A new render or a seek starts the sample clock over, and every effect starts exactly at its current settings.
         sampleClock = 0;
         for (int k = 0; k < K_COUNT; k++) snapKey(k, cur[k]);
@@ -664,8 +691,9 @@ void FxChain::processChunk(float* io, int32_t n) {
     }
     if (Spec* s = on(K_autowah)) { Impl::Fade fd(d, K_autowah, io, n);
         const Name& p = s->preset; const bool quack = p == "Quack", swell = p == "Gentle swell"; const float a = clampf(s->amount / 100.f, 0, 1);
-        const float base = quack ? 500.f : swell ? 300.f : 350.f, range = (quack ? 1200.f : swell ? 900.f : 1800.f) * a, Q = quack ? 5.f : swell ? 1.4f : 3.f, mk = swell ? 1.2f : 1.6f, m = s->mix;
-        const float ek = 1.f - std::exp(-2 * PI * (quack ? 40.f : 25.f) / F);
+        // Classic wah: a wide, medium-Q sweep that follows the playing. Quack: sharp, high-Q and fast, so each note snaps open. Gentle swell: low Q, slow bloom.
+        const float base = quack ? 650.f : swell ? 300.f : 300.f, range = (quack ? 2600.f : swell ? 900.f : 1500.f) * a, Q = quack ? 8.f : swell ? 1.4f : 2.5f, mk = swell ? 1.2f : quack ? 1.9f : 1.6f, m = s->mix;
+        const float ek = 1.f - std::exp(-2 * PI * (quack ? 110.f : 25.f) / F);
         for (int32_t i = 0; i < n; i++) {
             const float lv = .5f * (std::fabs(io[2 * i]) + std::fabs(io[2 * i + 1])); d.awEnv += (lv - d.awEnv) * ek;
             if (((d.sampleClock + i) & 15) == 0) d.awF.set(T::BP, F, base + d.awEnv * range * 4.f, Q, 0.f, 16);
@@ -681,15 +709,19 @@ void FxChain::processChunk(float* io, int32_t n) {
     }
     if (Spec* s = on(K_chorus)) { Impl::Fade fd(d, K_chorus, io, n);
         const Name& p = s->preset; const float a = s->mix;
-        const float r1 = p == "Wide chorus" ? .52f : p == "Thick vocal" ? .24f : .31f, depth = .0007f + s->amount * .00009f;
+        // Subtle double: a near-static short double close to the voice. Wide chorus: moving, spread hard left and right. Thick vocal: three voices, deep movement.
+        const bool thick = p == "Thick vocal", wideC = p == "Wide chorus", dbl = !thick && !wideC;
+        const float r1 = wideC ? .52f : thick ? .24f : .28f, depth = (.0007f + s->amount * .00009f) * (dbl ? .45f : thick ? 1.5f : 1.f);
+        const float b1 = dbl ? .018f : thick ? .012f : .014f, b2 = dbl ? .026f : thick ? .020f : .022f, spread = dbl ? .45f : .78f;
         const float dryC = std::cos(a * PI * .5f);   // equal-power dry: falls 3 dB at half mix, not 6 dB
-        const float gl0 = std::cos((-.78f + 1) * .25f * PI), gr0 = std::sin((-.78f + 1) * .25f * PI), gl1 = std::cos((.78f + 1) * .25f * PI), gr1 = std::sin((.78f + 1) * .25f * PI);
+        const float gl0 = std::cos((-spread + 1) * .25f * PI), gr0 = std::sin((-spread + 1) * .25f * PI), gl1 = std::cos((spread + 1) * .25f * PI), gr1 = std::sin((spread + 1) * .25f * PI);
         for (int32_t i = 0; i < n; i++) {
             const float mono = .5f * (io[2 * i] + io[2 * i + 1]);
             d.chA.push(mono); d.chB.push(mono);
             d.lfoA += 2 * PI * r1 / F; d.lfoB += 2 * PI * r1 * 1.37f / F; if (d.lfoA > 2 * PI) d.lfoA -= 2 * PI; if (d.lfoB > 2 * PI) d.lfoB -= 2 * PI;
-            const float x0 = d.chA.tap((.014f + depth * std::sin(d.lfoA)) * F), x1 = d.chB.tap((.022f + depth * std::sin(d.lfoB)) * F);
-            const float wl = x0 * gl0 + x1 * gl1, wr = x0 * gr0 + x1 * gr1;
+            const float x0 = d.chA.tap((b1 + depth * std::sin(d.lfoA)) * F), x1 = d.chB.tap((b2 + depth * std::sin(d.lfoB)) * F);
+            float wl = x0 * gl0 + x1 * gl1, wr = x0 * gr0 + x1 * gr1;
+            if (thick) { d.lfoC += 2 * PI * r1 * .71f / F; if (d.lfoC > 2 * PI) d.lfoC -= 2 * PI; const float x2 = d.chA.tap((.030f + depth * .8f * std::sin(d.lfoC)) * F) * .7f; wl += x2; wr += x2; }
             io[2 * i] = io[2 * i] * dryC + wl * a; io[2 * i + 1] = io[2 * i + 1] * dryC + wr * a;
         }
     }
@@ -708,11 +740,16 @@ void FxChain::processChunk(float* io, int32_t n) {
         const float glide = 1.f - std::exp(-1.f / (.05f * F));   // time changes glide over ~50 ms: a tempo change does not click
         const bool pp = s->preset == "Ping-pong" || s->preset == "Right to left";
         float fb = clampf(std::min(72.f, 8 + s->amount * .5f) / 100.f, 0, .78f); if (pp) fb = std::max(.35f, fb);
+        const bool slinky = s->preset == "Slinky";
+        if (s->preset == "Slapback") fb = .06f;                          // a single close repeat
+        else if (s->preset == "Resonant buzz") fb = std::max(fb, .66f); // many fast repeats that ring together
+        else if (s->preset == "Coin drop") fb = std::min(.7f, fb * 1.25f);
         const float ea = clampf(s->amount / 100.f, 0, 1), m = s->amount > 0 ? s->mix * (.45f + .55f * ea) : 0.f;   // Amount: repeat level as well as feedback
         const float dryE = std::cos(m * PI * .5f);   // equal-power dry
         for (int32_t i = 0; i < n; i++) {
             d.echoTs += (target - d.echoTs) * glide;
-            const float t = d.echoTs;
+            float t = d.echoTs;
+            if (slinky) { d.ph[15] += 2 * PI * 3.2f / F; if (d.ph[15] > 2 * PI) d.ph[15] -= 2 * PI; t *= 1.f + .006f * std::sin(d.ph[15]); }   // springy: the repeats wobble in pitch
             const float l = io[2 * i], r = io[2 * i + 1];
             float wl, wr;
             if (!pp) {
@@ -743,6 +780,7 @@ void FxChain::processChunk(float* io, int32_t n) {
         // Equal-power dry: falls 3 dB at half mix, not 6 dB, so the vocal stays present as the room grows.
         const float m = s->mix, wet = m * (.65f + s->amount / 180.f) * REV_K, dry = std::cos(m * PI * .5f);
         const float kEnv = 1.f - std::exp(-1.f / (.02f * F));   // ~20 ms level followers for the input's left/right balance
+        const float revWide = s->preset == "Stereo width" ? 2.2f : s->preset == "Long and narrow" ? .3f : 1.f;   // width of the tail itself
         for (int32_t i = 0; i < n; i++) {
             const float l = io[2 * i], r = io[2 * i + 1];
             d.revEnvL += (std::fabs(l) - d.revEnvL) * kEnv; d.revEnvR += (std::fabs(r) - d.revEnvR) * kEnv;
@@ -750,12 +788,15 @@ void FxChain::processChunk(float* io, int32_t n) {
             // towards the side the source is on, so a left-hand source stays on the left: its image is kept.
             const float bal = (d.revEnvL - d.revEnvR) / (d.revEnvL + d.revEnvR + 1e-6f);
             float oL, oR; d.rvMain.run(.5f * (l + r), oL, oR);
+            { const float M = .5f * (oL + oR), S = .5f * (oL - oR) * revWide; oL = M + S; oR = M - S; }
             io[2 * i] = l * dry + oL * (1.f + .35f * bal) * wet; io[2 * i + 1] = r * dry + oR * (1.f - .35f * bal) * wet;
         }
     }
     if (Spec* s = on(K_stereo)) { Impl::Fade fd(d, K_stereo, io, n);
         const Name& p = s->preset;
-        const float width = std::min(2.4f, (p == "Narrow centre" ? .2f : p == "Wide vocal" ? 2.15f : 1.45f) * (.55f + s->amount / 75.f)), a = (1 + width) / 2, b = (1 - width) / 2, m = s->mix;
+        // Each preset has its own ceiling, so Natural width and Wide vocal stay apart however far the slider goes (they used to meet at the same cap).
+        const bool narrowP = p == "Narrow centre", wideP = p == "Wide vocal";
+        const float width = std::min(narrowP ? .55f : wideP ? 2.4f : 1.5f, (narrowP ? .2f : wideP ? 2.15f : 1.45f) * (.55f + s->amount / 75.f)), a = (1 + width) / 2, b = (1 - width) / 2, m = s->mix;
         for (int32_t i = 0; i < n; i++) {
             const float l = io[2 * i], r = io[2 * i + 1];
             io[2 * i] = l * (1 - m) + (a * l + b * r) * m; io[2 * i + 1] = r * (1 - m) + (a * r + b * l) * m;
@@ -763,11 +804,15 @@ void FxChain::processChunk(float* io, int32_t n) {
     }
     // ---- modulation and colour (after stereo, before the voice characters and limiter) ----
     if (Spec* s = on(K_flanger)) { Impl::Fade fd(d, K_flanger, io, n);
-        const Name& p = s->preset; const float rate = p == "Jet plane" ? .12f : p == "Subtle width" ? .4f : .25f, fbv = p == "Jet plane" ? .72f : p == "Subtle width" ? .2f : .45f, k = .4f + s->amount / 100.f * 1.2f;
-        const float lfoHz = rate * (.6f + s->amount / 100.f), depth = std::min(.0035f, .0022f * k), m = s->mix;
+        // Classic sweep: positive feedback, the familiar comb sweep. Jet plane: slow, deep, with NEGATIVE feedback (a hollow, through-zero-like whoosh).
+        // Subtle width: a longer base delay, shallow and almost without feedback, so it only thickens and widens.
+        const Name& p = s->preset; const bool jet = p == "Jet plane", sub = p == "Subtle width";
+        const float rate = jet ? .12f : sub ? .4f : .25f, fbv = jet ? -.8f : sub ? .1f : .5f, k = .4f + s->amount / 100.f * 1.2f;
+        const float baseD = jet ? .0045f : sub ? .0075f : .004f;
+        const float lfoHz = rate * (.6f + s->amount / 100.f), depth = jet ? std::min(.0042f, .0028f * k) : sub ? std::min(.0035f, .0012f * k) : std::min(.0035f, .0022f * k), m = s->mix;
         for (int32_t i = 0; i < n; i++) {
             d.ph[1] += 2 * PI * lfoHz / F; if (d.ph[1] > 2 * PI) d.ph[1] -= 2 * PI;
-            const float dl = (.004f + depth * std::sin(d.ph[1])) * F;
+            const float dl = (baseD + depth * std::sin(d.ph[1])) * F;
             for (int c = 0; c < 2; c++) {
                 Delay& dd = c ? d.lfB : d.lfA; const float x = io[2 * i + c], w = dd.tap(dl);
                 dd.push(x + w * fbv); io[2 * i + c] = x * (1 - m) + w * m;
@@ -828,25 +873,36 @@ void FxChain::processChunk(float* io, int32_t n) {
         for (int32_t i = 0; i < n; i++) { d.ph[slot] += f / F; if (d.ph[slot] >= 1.f) d.ph[slot] -= 1.f; const float car = std::sin(2 * PI * d.ph[slot]) * 1.5f; for (int c = 0; c < 2; c++) io[2 * i + c] = io[2 * i + c] * (1 - m) + io[2 * i + c] * car * m; }
     }
     if (Spec* s = on(K_lofitape)) { Impl::Fade fd(d, K_lofitape, io, n);
-        const Name& p = s->preset; const float a = s->amount / 100.f, wow = p == "Warped cassette" ? .004f : p == "Worn VHS" ? .0028f : .0016f, hissMul = p == "Worn VHS" ? 1.f : p == "Warped cassette" ? .8f : .5f, m = s->mix;
-        if (d.ctr == 0) { d.tapeHp.set(T::HP, F, 70, .7f); d.tapeLp.set(T::LP, F, clampf(10500 - a * 5500, 3500, 11000), .7f); d.hissHp.set(T::HP, F, 4500, .7f); d.hissLp.set(T::LP, F, 12000, .7f); }
-        const float wowHz = .55f + a * .5f, flHz = 6.8f + a * 2, wowD = wow * (.3f + a * .7f), flD = .00025f * (.3f + a * .9f), hg = (.0035f + a * .012f) * hissMul;
+        // Three tapes, three characters. Warm cassette: gentle roll-off, light wow, a little hiss. Worn VHS: dull top, fast flutter, thin low end,
+        // bright hiss and level dropouts. Warped cassette: a big slow pitch wobble with the top end mostly intact.
+        const Name& p = s->preset; const float a = s->amount / 100.f, m = s->mix;
+        const bool vhs = p == "Worn VHS", warp = p == "Warped cassette";
+        const float wow = warp ? .0075f : vhs ? .0022f : .0016f, hissMul = vhs ? 1.4f : warp ? .6f : .5f;
+        const float lpHz = vhs ? clampf(6200 - a * 2800, 2800, 6200) : warp ? clampf(9000 - a * 3000, 5500, 9000) : clampf(8200 - a * 4500, 3400, 9000);
+        const float hpHz = vhs ? 150.f : 70.f, hissHz = vhs ? 3000.f : 4500.f;
+        if (d.ctr == 0) { d.tapeHp.set(T::HP, F, hpHz, .7f); d.tapeLp.set(T::LP, F, lpHz, .7f); d.hissHp.set(T::HP, F, hissHz, .7f); d.hissLp.set(T::LP, F, 12000, .7f); }
+        const float wowHz = warp ? .3f + a * .2f : vhs ? .8f + a * .4f : .55f + a * .5f, flHz = vhs ? 11.f + a * 3.f : warp ? 5.f : 6.8f + a * 2, wowD = wow * (.3f + a * .7f), flD = (vhs ? .0004f : .00025f) * (.3f + a * .9f), hg = (.0035f + a * .012f) * hissMul;
+        const float dropHz = warp ? wowHz * 2.1f : .9f, dropD = vhs ? .28f * (.3f + a * .7f) : warp ? .26f * (.3f + a * .7f) : 0.f;   // VHS: slow level dropouts. Warped: the level wobbles with the pitch
         const float actA = 1.f - std::exp(-1.f / (.005f * F)), actR = 1.f - std::exp(-1.f / (.4f * F));
         for (int32_t i = 0; i < n; i++) {
             const float act = activityFollow(d.tapeEnv, io[2 * i], io[2 * i + 1], actA, actR);
             d.ph[9] += 2 * PI * wowHz / F; d.ph[10] += 2 * PI * flHz / F; if (d.ph[9] > 2 * PI) d.ph[9] -= 2 * PI; if (d.ph[10] > 2 * PI) d.ph[10] -= 2 * PI;
+            d.ph[14] += 2 * PI * dropHz / F; if (d.ph[14] > 2 * PI) d.ph[14] -= 2 * PI;
+            const float dropG = 1.f - dropD * (.5f + .5f * std::sin(d.ph[14])) * (.5f + .5f * std::sin(d.ph[14] * 2.3f));
             const float dl = (.012f + wowD * std::sin(d.ph[9]) + flD * std::sin(d.ph[10])) * F, hiss = d.hissLp.run(d.hissHp.run(d.noise(), 0), 0) * hg * act;
-            for (int c = 0; c < 2; c++) { Delay& dd = c ? d.tapeB : d.tapeA; dd.push(io[2 * i + c]); const float w = d.tapeLp.run(d.tapeHp.run(dd.tap(dl), c), c) + hiss; io[2 * i + c] = io[2 * i + c] * (1 - m) + w * m; }
+            for (int c = 0; c < 2; c++) { Delay& dd = c ? d.tapeB : d.tapeA; dd.push(io[2 * i + c]); const float w = d.tapeLp.run(d.tapeHp.run(dd.tap(dl), c), c) * dropG + hiss; io[2 * i + c] = io[2 * i + c] * (1 - m) + w * m; }
         }
     }
     if (Spec* s = on(K_vinyl)) { Impl::Fade fd(d, K_vinyl, io, n);
-        const Name& p = s->preset; const float a = s->amount / 100.f, gain = (.03f + a * .22f) * (p == "Heavy crackle" ? 1.6f : p == "Old 78" ? 1.3f : 1.f);
-        if (d.ctr == 0) { if (p == "Old 78") { d.vinHp.set(T::HP, F, 500, .7f); d.vinLp.set(T::LP, F, 4200, .7f); } else { d.vinHp.set(T::HP, F, 1200, .7f); d.vinLp.set(T::LP, F, 9000, .7f); } }
-        const float popProb = 38.f * (p == "Heavy crackle" ? 1.15f : 1.f) / F;
+        // Dusty record: a soft bed with a few clear pops. Heavy crackle: a dense, bright, constant crackle. Old 78: band-limited, boxy and loud.
+        const Name& p = s->preset; const bool heavy = p == "Heavy crackle", old78 = p == "Old 78";
+        const float a = s->amount / 100.f, gain = (.03f + a * .22f) * (heavy ? 1.6f : old78 ? 1.3f : 1.f), bedK = heavy ? .13f : old78 ? .08f : .04f;
+        if (d.ctr == 0) { if (old78) { d.vinHp.set(T::HP, F, 500, .7f); d.vinLp.set(T::LP, F, 4200, .7f); } else if (heavy) { d.vinHp.set(T::HP, F, 900, .7f); d.vinLp.set(T::LP, F, 12000, .7f); } else { d.vinHp.set(T::HP, F, 1400, .7f); d.vinLp.set(T::LP, F, 8000, .7f); } }
+        const float popProb = (heavy ? 130.f : old78 ? 55.f : 26.f) / F;
         const float actA = 1.f - std::exp(-1.f / (.005f * F)), actR = 1.f - std::exp(-1.f / (.4f * F));
         for (int32_t i = 0; i < n; i++) {
             const float act = activityFollow(d.vinEnv, io[2 * i], io[2 * i + 1], actA, actR);
-            d.vinNoiseLp += (d.noise() - d.vinNoiseLp) * .25f; float bed = d.vinNoiseLp * .05f;
+            d.vinNoiseLp += (d.noise() - d.vinNoiseLp) * .25f; float bed = d.vinNoiseLp * bedK;
             if (d.popLeft <= 0 && (d.noise() * .5f + .5f) < popProb) { const float r = d.noise() * .5f + .5f; d.popAmp = r * r * ((d.noise() > .86f) ? 1.f : .45f); d.popSgn = d.noise() > 0 ? 1.f : -1.f; d.popLeft = 20 + (int)((d.noise() * .5f + .5f) * 120); d.popTail = (float)d.popLeft; }
             if (d.popLeft > 0) { const int k = (int)(d.popTail - d.popLeft); bed += d.popSgn * d.popAmp * std::exp(-k / (d.popTail * .3f)) * (k & 1 ? -1.f : 1.f) * .6f; d.popLeft--; }
             const float w = d.vinLp.run(d.vinHp.run(bed, 0), 0) * gain * act; io[2 * i] += w; io[2 * i + 1] += w;
@@ -879,10 +935,13 @@ void FxChain::processChunk(float* io, int32_t n) {
         }
     }
     if (Spec* s = on(K_limiter)) { Impl::Fade fd(d, K_limiter, io, n);
-        const float drive = dbToLin(std::min(2.5f, std::max(0.f, (s->preset == "Loudness catch" ? 1.5f : 0.f) + s->amount * .01f)));
+        const bool firm = s->preset == "Firm ceiling";
+        const float drive = dbToLin(std::min(4.f, std::max(0.f, (s->preset == "Loudness catch" ? 3.5f : firm ? 2.f : 0.f) + s->amount * .01f)));
+        const float clipK = 2.6f, clipN = 1.f / std::tanh(clipK);   // Firm ceiling: tanh soft clip; the harder the knee, the more edge the peaks get
         // 3 ms lookahead: the gain follows the incoming sample, and is applied to the sample from 3 ms earlier.
         for (int32_t i = 0; i < n; i++) {
-            const float l = io[2 * i] * drive, r = io[2 * i + 1] * drive;
+            float l = io[2 * i] * drive, r = io[2 * i + 1] * drive;
+            if (firm) { l = std::tanh(clipK * l) * clipN * .9f; r = std::tanh(clipK * r) * clipN * .9f; }
             const float g = d.lim.gain(l, r);
             d.limA.push(l); d.limB.push(r);
             io[2 * i] = clampf(d.limA.tap(.003f * F) * g, -1.f, 1.f); io[2 * i + 1] = clampf(d.limB.tap(.003f * F) * g, -1.f, 1.f);

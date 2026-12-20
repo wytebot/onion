@@ -20,6 +20,8 @@ public:
 
     bool setTrack(const std::string& id, const std::string& path, float vol, float pan, bool mute, bool solo, int offsetMs);
     void updateTrack(const std::string& id, float vol, float pan, bool mute, bool solo, int offsetMs);
+    /** Loader thread, after setTrack: measures the track's loudness and sets its constant lift toward targetDb (dBFS RMS). Returns the lift in dB. */
+    float setAutoLevel(const std::string& id, float targetDb);
     void setClipEdit(const std::string& id, int trimStartMs, int trimEndMs, int fadeInMs, int fadeOutMs);
     void setAutomation(const std::string& id, bool enabled, float start, float end);
     void removeTrack(const std::string& id);

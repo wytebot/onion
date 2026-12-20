@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "loudness.h"
 #include <android/log.h>
 #include <algorithm>
 #include <chrono>
@@ -80,7 +81,14 @@ bool Engine::ensureOutputMode(bool lowLatency) {
     if (out_ && outLowLatency_ == lowLatency) return true;
     if (out_) { out_->requestStop(); out_->close(); out_.reset(); }
     outStarted_ = false;
-    return openOutput(lowLatency);
+    if (openOutput(lowLatency)) return true;
+    if (lowLatency) {
+        // Some devices refuse an exclusive low-latency output while an exclusive input is open. Without a fallback
+        // the callback never runs, so neither the beat nor the live monitor makes any sound.
+        LOGE("exclusive low-latency output refused; falling back to shared output");
+        return openOutput(false);
+    }
+    return false;
 }
 
 bool Engine::init() {
@@ -115,6 +123,15 @@ bool Engine::setTrack(const std::string& id, const std::string& path, float vol,
     t->offsetFrames = (int64_t)offsetMs * rate_ / 1000;
     mixer_->setTrack(std::move(t));
     return true;
+}
+
+float Engine::setAutoLevel(const std::string& id, float targetDb) {
+    if (!mixer_) return 0.f;
+    auto t = mixer_->find(id);
+    if (!t || !t->data) return 0.f;
+    const float g = autoLevelGain(measurePcm16(t->data, t->frames, t->channels, rate_), targetDb);
+    t->autoGain.store(g, std::memory_order_relaxed);
+    return 20.f * std::log10(g);
 }
 
 void Engine::updateTrack(const std::string& id, float vol, float pan, bool mute, bool solo, int offsetMs) {
@@ -219,8 +236,10 @@ oboe::DataCallbackResult Engine::onOut(float* data, int32_t frames) {
 oboe::DataCallbackResult Engine::onIn(const float* d, int32_t n) {
     float pk = 0.f;
     for (int32_t i = 0; i < n; i++) pk = std::max(pk, std::fabs(d[i]));
+    // Instant attack, ~120 ms release measured in frames, so the meter behaves the same for any buffer size.
     const float cur = level_.load(std::memory_order_relaxed);
-    level_.store(pk > cur ? pk : cur * 0.85f + pk * 0.15f, std::memory_order_relaxed);
+    const float rel = std::exp(-(float)n / ((float)rate_ * 0.12f));
+    level_.store(pk > cur ? pk : cur * rel, std::memory_order_relaxed);
     if (calibrating_.load(std::memory_order_relaxed)) {
         const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const int64_t t0 = probeNs_.load();
@@ -255,11 +274,11 @@ void Engine::onOutError(oboe::Result r) {
 }
 
 oboe::Result Engine::openInput() {
-    auto open = [&](oboe::InputPreset preset) {
+    auto open = [&](oboe::InputPreset preset, oboe::SharingMode sharing) {
         oboe::AudioStreamBuilder b;
         b.setDirection(oboe::Direction::Input)
             ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-            ->setSharingMode(oboe::SharingMode::Exclusive)
+            ->setSharingMode(sharing)
             ->setFormat(oboe::AudioFormat::Float)
             ->setChannelCount(oboe::ChannelCount::Mono)
             ->setSampleRate(rate_)
@@ -271,8 +290,12 @@ oboe::Result Engine::openInput() {
             ->setErrorCallback(inCb_);
         return b.openStream(in_);
     };
-    oboe::Result r = open(oboe::InputPreset::Unprocessed);
-    if (r != oboe::Result::OK) r = open(oboe::InputPreset::Generic);
+    oboe::Result r = open(oboe::InputPreset::Unprocessed, oboe::SharingMode::Exclusive);
+    if (r != oboe::Result::OK) r = open(oboe::InputPreset::Generic, oboe::SharingMode::Exclusive);
+    if (r != oboe::Result::OK) {
+        LOGE("exclusive input refused (%s); retrying shared", oboe::convertToText(r));
+        r = open(oboe::InputPreset::Generic, oboe::SharingMode::Shared);
+    }
     return r;
 }
 
@@ -292,7 +315,7 @@ bool Engine::startRecord(const std::string& path, bool monitor) {
 
     // Recording and monitoring get the shortest buffer (exclusive stream). Done before the writer thread starts, because
     // resolveTrim() measures the output stream that is open then.
-    ensureOutputMode(true);
+    if (!ensureOutputMode(true)) LOGE("no output stream during recording: beat and monitor will be silent");
     // Head trim is resolved on the writer thread once the streams report timestamps (see resolveTrim()).
     trimFrames_ = 0;
     writer_ = std::thread(&Engine::writerLoop, this, path);

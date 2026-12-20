@@ -33,6 +33,7 @@ FN(jstring, nInfo)(JNIEnv* env, jobject, jlong h) { return env->NewStringUTF(E(h
 FN(jboolean, nSetTrack)(JNIEnv* env, jobject, jlong h, jstring id, jstring path, jfloat vol, jfloat pan, jboolean mute, jboolean solo, jint offsetMs) {
     return E(h)->setTrack(str(env, id), str(env, path), vol, pan, mute, solo, offsetMs);
 }
+FN(jfloat, nSetAutoLevel)(JNIEnv* env, jobject, jlong h, jstring id, jfloat targetDb) { return (jfloat)E(h)->setAutoLevel(str(env, id), targetDb); }
 FN(void, nUpdateTrack)(JNIEnv* env, jobject, jlong h, jstring id, jfloat vol, jfloat pan, jboolean mute, jboolean solo, jint offsetMs) {
     E(h)->updateTrack(str(env, id), vol, pan, mute, solo, offsetMs);
 }
@@ -113,6 +114,7 @@ FN(void, nOfflineDestroy)(JNIEnv*, jobject, jlong h) { delete O(h); }
 FN(jboolean, nOfflineSetTrack)(JNIEnv* env, jobject, jlong h, jstring id, jstring path, jfloat vol, jfloat pan, jboolean mute, jboolean solo, jint offsetMs) {
     return O(h)->setTrack(str(env, id), str(env, path), vol, pan, mute, solo, offsetMs);
 }
+FN(jfloat, nOfflineSetAutoLevel)(JNIEnv* env, jobject, jlong h, jstring id, jfloat targetDb) { return (jfloat)O(h)->setAutoLevel(str(env, id), targetDb); }
 FN(void, nOfflineSetClipEdit)(JNIEnv* env, jobject, jlong h, jstring id, jint trimStartMs, jint trimEndMs, jint fadeInMs, jint fadeOutMs) {
     O(h)->setClipEdit(str(env, id), trimStartMs, trimEndMs, fadeInMs, fadeOutMs);
 }
