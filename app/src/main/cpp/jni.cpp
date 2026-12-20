@@ -53,6 +53,10 @@ FN(jfloat, nInputLevel)(JNIEnv*, jobject, jlong h) { return E(h)->inputLevel(); 
 FN(jboolean, nIsRunning)(JNIEnv*, jobject, jlong h) { return E(h)->running(); }
 FN(void, nSetMetronome)(JNIEnv*, jobject, jlong h, jboolean on, jint bpm) { E(h)->setMetronome(on, bpm); }
 FN(void, nSetMonitor)(JNIEnv*, jobject, jlong h, jboolean on) { E(h)->setMonitor(on); }
+FN(jboolean, nStartMonitor)(JNIEnv*, jobject, jlong h) { return E(h)->startMonitor() ? JNI_TRUE : JNI_FALSE; }
+FN(void, nStopMonitor)(JNIEnv*, jobject, jlong h) { E(h)->stopMonitor(); }
+FN(jboolean, nMonitorActive)(JNIEnv*, jobject, jlong h) { return E(h)->monitorActive() ? JNI_TRUE : JNI_FALSE; }
+FN(void, nSetMonitorFx)(JNIEnv* env, jobject, jlong h, jstring key, jboolean on, jfloat amount, jfloat mix, jstring preset) { E(h)->setMonitorFx(str(env, key), on, amount, mix, str(env, preset)); }
 FN(void, nSetLatencyMs)(JNIEnv*, jobject, jlong h, jfloat ms) { E(h)->setLatencyMs(ms); }
 FN(void, nSetRouteLatencyMs)(JNIEnv*, jobject, jlong h, jfloat ms) { E(h)->setRouteExtraMs(ms); }
 FN(jboolean, nInputLost)(JNIEnv*, jobject, jlong h) { return E(h)->inputLost() ? JNI_TRUE : JNI_FALSE; }

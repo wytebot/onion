@@ -40,6 +40,12 @@ public:
     bool running();                      // also parks the output stream once playback has ended
     void setMetronome(bool on, int bpm) { if (mixer_) mixer_->setMetronome(on, bpm); }
     void setMonitor(bool on) { if (mixer_) mixer_->setMonitor(on); monitor_.store(on); }
+    /** Live monitoring with no take running: opens the mic only to feed the headphones (through the monitor effects). Blocking: call off the main thread. */
+    bool startMonitor();
+    void stopMonitor();
+    bool monitorActive() const { return monIdle_.load(); }
+    /** Any thread. Effect settings for the live monitor chain. */
+    void setMonitorFx(const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset) { if (mixer_) mixer_->setMonitorFx(key, enabled, amount, mixPercent, preset); }
     void setLatencyMs(double ms) { latencyMs_.store(ms); }  // <0 = automatic estimate
     void setRouteExtraMs(double ms) { routeExtraMs_.store(ms); }   // Bluetooth codec allowance for the active output route
     double lastTrimMs() const { return lastTrimMs_.load(); }
@@ -58,6 +64,7 @@ private:
     bool ensureOutputMode(bool lowLatency);   // reopens the output if its mode differs; only while the transport is stopped
     oboe::Result openInput();            // caller holds streamMu_
     double finishRecordLocked();         // caller holds recMu_ and recording_ is true
+    void stopMonitorLocked();            // caller holds recMu_
     void startOutput();
     void stopOutput();
     void writerLoop(std::string path);
@@ -76,7 +83,7 @@ private:
     SpscRing monRing_{1 << 16};
     std::unique_ptr<SpscRing> recRing_;
     std::thread writer_;
-    std::atomic<bool> stopWriter_{false}, writerFailed_{false}, recording_{false}, monitor_{false}, shuttingDown_{false};
+    std::atomic<bool> stopWriter_{false}, writerFailed_{false}, recording_{false}, monitor_{false}, monIdle_{false}, shuttingDown_{false};
     std::atomic<int64_t> framesWritten_{0}, dropped_{0};
     std::atomic<float> level_{0.f};
     std::atomic<double> latencyMs_{-1.0}, routeExtraMs_{0.0}, lastTrimMs_{0.0};

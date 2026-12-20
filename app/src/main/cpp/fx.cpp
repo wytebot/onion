@@ -2,6 +2,7 @@
 #include "fastmath.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 
@@ -278,12 +279,13 @@ struct FxChain::Impl {
     }
 
     static float defMix(const std::string& k) {
-        if (k == "bass") return .75f;
-        if (k == "saturation") return .22f;
-        if (k == "chorus") return .28f;
-        if (k == "echo") return .12f;
-        if (k == "reverb") return .14f;
-        if (k == "stereo") return .45f;
+        // Default wet levels when the control has no Mix of its own. Raised so a few slider steps already give a heavy effect.
+        if (k == "bass") return .9f;
+        if (k == "saturation") return .45f;
+        if (k == "chorus") return .55f;
+        if (k == "echo") return .30f;
+        if (k == "reverb") return .32f;
+        if (k == "stereo") return .7f;
         return 1.f;
     }
 
@@ -731,6 +733,7 @@ void FxChain::processChunk(float* io, int32_t n) {
         static constexpr EchoTime kEchoTimes[] = {
             {"8th note bounce", .5f, 0}, {"Dotted quarter", 1.5f, 0}, {"Triplet bounce", 2.f / 3.f, 0},
             {"Right to left", .75f, 0}, {"Slinky", .625f, 0}, {"Ping-pong", .875f, 0},
+            {"Quarter note", 1.f, 0}, {"Sixteenth note", .25f, 0},
             {"Resonant buzz", 0, 90}, {"Slapback", 0, 110}, {"Coin drop", 0, 160}};
         float beats = .375f, fixedMs = 0.f;   // default: a dotted 8th, about 180 ms at 120 BPM
         for (const auto& e : kEchoTimes) if (s->preset == e.name) { beats = e.beats; fixedMs = e.ms; break; }
@@ -857,7 +860,12 @@ void FxChain::processChunk(float* io, int32_t n) {
         }
     }
     if (Spec* s = on(K_autopan)) { Impl::Fade fd(d, K_autopan, io, n);
-        const Name& p = s->preset; const float a = clampf(s->amount / 100.f, 0, 1), hz = p == "Fast flutter" ? 5.5f : p == "Hard ping" ? 1.6f : .45f, depth = clampf(.7f + a * .3f, .7f, 1.f) * (p == "Hard ping" ? .95f : 1.f);
+        const Name& p = s->preset; const float a = clampf(s->amount / 100.f, 0, 1);
+        // "Rate N" (N = 1..12): the FX page's Auto panning card. A smooth sweep whose speed is the step (0.2 Hz up to about 5 Hz) and whose width is the strength.
+        const bool rate = std::strncmp(p.c, "Rate ", 5) == 0;
+        const float rateHz = rate ? .2f * std::pow(1.35f, (float)(clampf((float)std::atoi(p.c + 5), 1.f, 12.f) - 1.f)) : 0.f;
+        const float hz = rate ? rateHz : p == "Fast flutter" ? 5.5f : p == "Hard ping" ? 1.6f : .45f;
+        const float depth = rate ? a : clampf(.7f + a * .3f, .7f, 1.f) * (p == "Hard ping" ? .95f : 1.f);
         const float k = p == "Fast flutter" ? 1.4f : 2.f, norm = std::tanh(k), m = s->mix;
         for (int32_t i = 0; i < n; i++) {
             d.ph[4] += hz / F; if (d.ph[4] >= 1.f) d.ph[4] -= 1.f;

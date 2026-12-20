@@ -24,7 +24,7 @@ bool OfflineRender::setTrack(const std::string& id, const std::string& path, flo
         if (!mapWavPcm16(path, rate_, mp)) return false;
         t->channels = mp.channels; t->frames = mp.frames; t->data = mp.data; t->map = std::move(mp.file);
     }
-    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(1.5f, vol)) : 1.f;
+    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(kTrackGainMaxLinear, vol)) : 1.f;
     t->pan = std::isfinite(pan) ? std::max(-1.f, std::min(1.f, pan)) : 0.f;
     t->mute = mute; t->solo = solo;
     t->offsetFrames = (int64_t)offsetMs * rate_ / 1000;
@@ -55,8 +55,8 @@ void OfflineRender::setClipEdit(const std::string& id, int trimStartMs, int trim
 void OfflineRender::setAutomation(const std::string& id, bool enabled, float start, float end) {
     auto t = find(id); if (!t) return;
     t->automationOn = enabled;
-    t->automationStart = std::max(0.f, std::min(1.5f, start));
-    t->automationEnd = std::max(0.f, std::min(1.5f, end));
+    t->automationStart = std::max(0.f, std::min(kFaderMaxLinear, start));
+    t->automationEnd = std::max(0.f, std::min(kFaderMaxLinear, end));
 }
 
 void OfflineRender::setFx(const std::string& trackId, const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset) {

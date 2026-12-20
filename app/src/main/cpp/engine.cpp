@@ -117,7 +117,7 @@ bool Engine::setTrack(const std::string& id, const std::string& path, float vol,
         t->channels = mp.channels; t->frames = mp.frames; t->data = mp.data; t->map = std::move(mp.file);
         if (t->map) t->map->willNeed(0, t->map->size());
     }
-    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(1.5f, vol)) : 1.f;
+    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(kTrackGainMaxLinear, vol)) : 1.f;
     t->pan = std::isfinite(pan) ? std::max(-1.f, std::min(1.f, pan)) : 0.f;
     t->mute = mute; t->solo = solo;
     t->offsetFrames = (int64_t)offsetMs * rate_ / 1000;
@@ -138,7 +138,7 @@ void Engine::updateTrack(const std::string& id, float vol, float pan, bool mute,
     if (!mixer_) return;
     auto t = mixer_->find(id);
     if (!t) return;
-    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(1.5f, vol)) : 1.f;
+    t->volume = std::isfinite(vol) ? std::max(0.f, std::min(kTrackGainMaxLinear, vol)) : 1.f;
     t->pan = std::isfinite(pan) ? std::max(-1.f, std::min(1.f, pan)) : 0.f;
     t->mute = mute; t->solo = solo;
     t->offsetFrames = (int64_t)offsetMs * rate_ / 1000;
@@ -159,7 +159,7 @@ void Engine::setClipEdit(const std::string& id, int trimStartMs, int trimEndMs, 
 
 void Engine::setAutomation(const std::string& id, bool enabled, float start, float end) {
     if (!mixer_) return; auto t = mixer_->find(id); if (!t) return;
-    t->automationOn = enabled; t->automationStart = std::max(0.f, std::min(1.5f, start)); t->automationEnd = std::max(0.f, std::min(1.5f, end));
+    t->automationOn = enabled; t->automationStart = std::max(0.f, std::min(kFaderMaxLinear, start)); t->automationEnd = std::max(0.f, std::min(kFaderMaxLinear, end));
 }
 
 void Engine::setFx(const std::string& trackId, const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset) {
@@ -190,7 +190,7 @@ bool Engine::play() {
     if (mixer_->totalFrames() <= 0) return false;
     if (mixer_->position() >= mixer_->totalFrames()) mixer_->seek(0);
     mixer_->setRecording(false);
-    ensureOutputMode(false);              // after a take the stream is still low-latency; playback wants the bigger buffer
+    ensureOutputMode(monIdle_.load());    // after a take the stream is still low-latency; playback wants the bigger buffer (unless the live monitor needs the short one)
     mixer_->prefetch();
     mixer_->resetFx();
     mixer_->setRunning(true);
@@ -198,11 +198,11 @@ bool Engine::play() {
     return outStarted_;
 }
 
-void Engine::pause() { if (mixer_) { mixer_->setRunning(false); stopOutput(); } }
+void Engine::pause() { if (mixer_) { mixer_->setRunning(false); if (!monIdle_.load()) stopOutput(); } }
 
 void Engine::stop() {
     if (recording_) { stopRecord(); return; }
-    if (mixer_) { mixer_->setRunning(false); mixer_->seek(0); stopOutput(); }
+    if (mixer_) { mixer_->setRunning(false); mixer_->seek(0); if (!monIdle_.load()) stopOutput(); }
 }
 
 void Engine::seek(double sec) { if (mixer_) { mixer_->seek((int64_t)(std::max(0.0, sec) * rate_)); mixer_->prefetch(); } }
@@ -302,6 +302,7 @@ oboe::Result Engine::openInput() {
 bool Engine::startRecord(const std::string& path, bool monitor) {
     std::lock_guard<std::mutex> rg(recMu_);
     if (!mixer_ || recording_) return false;
+    stopMonitorLocked();                 // the take opens its own input; monitoring continues through it
     inputLost_ = false; lostSeconds_ = 0.0;
     recRing_ = std::make_unique<SpscRing>((size_t)rate_ * 4);   // 4 s of headroom for the disk writer
     stopWriter_ = false; writerFailed_ = false; framesWritten_ = 0; dropped_ = 0; level_ = 0.f;
@@ -350,6 +351,46 @@ double Engine::finishRecordLocked() {
     return (double)framesWritten_.load() / rate_;
 }
 
+bool Engine::startMonitor() {
+    std::lock_guard<std::mutex> rg(recMu_);
+    if (!mixer_) return false;
+    if (recording_) return true;         // a take is running: its own input already feeds the monitor
+    if (monIdle_) return true;
+    {
+        std::lock_guard<std::mutex> g(streamMu_);
+        if (in_) { in_->requestStop(); in_->close(); in_.reset(); }
+        oboe::Result r = openInput();
+        if (r != oboe::Result::OK) { LOGE("open input for monitor failed: %s", oboe::convertToText(r)); in_.reset(); return false; }
+    }
+    level_ = 0.f;
+    if (!mixer_->running()) ensureOutputMode(true);   // shortest output buffer; never reopened under a running beat
+    mixer_->setIdleMonitor(true);
+    setMonitor(true);
+    monIdle_ = true;
+    startOutput();
+    oboe::Result r = in_->requestStart();
+    if (r != oboe::Result::OK) { LOGE("start monitor input: %s", oboe::convertToText(r)); stopMonitorLocked(); return false; }
+    return true;
+}
+
+void Engine::stopMonitorLocked() {
+    if (!monIdle_) return;
+    monIdle_ = false;
+    mixer_->setIdleMonitor(false);
+    setMonitor(false);
+    {
+        std::lock_guard<std::mutex> g(streamMu_);
+        if (in_) { in_->requestStop(); in_->close(); in_.reset(); }
+    }
+    level_ = 0.f;
+    if (!mixer_->running()) stopOutput();
+}
+
+void Engine::stopMonitor() {
+    std::lock_guard<std::mutex> g(recMu_);
+    stopMonitorLocked();
+}
+
 double Engine::stopRecord() {
     std::lock_guard<std::mutex> g(recMu_);
     if (!recording_) {
@@ -363,7 +404,17 @@ double Engine::stopRecord() {
 void Engine::onInError(oboe::AudioStream* s, oboe::Result r) {
     if (shuttingDown_) return;
     std::lock_guard<std::mutex> g(recMu_);
-    if (!recording_) return;
+    if (!recording_) {
+        if (monIdle_) {   // the mic dropped while only monitoring: switch it off cleanly; Kotlin sees monitorActive() go false
+            {
+                std::lock_guard<std::mutex> sg(streamMu_);
+                if (in_.get() != s) return;
+            }
+            LOGE("input stream lost while monitoring (%s)", oboe::convertToText(r));
+            stopMonitorLocked();
+        }
+        return;
+    }
     {   // ignore a late error from a stream that has already been replaced or closed on purpose
         std::lock_guard<std::mutex> sg(streamMu_);
         if (in_.get() != s) return;
@@ -375,6 +426,7 @@ void Engine::onInError(oboe::AudioStream* s, oboe::Result r) {
 }
 
 double Engine::calibrate() {
+    if (mixer_) stopMonitor();           // the probe needs the microphone to itself
     if (!mixer_ || recording_ || calibrating_ || mixer_->running()) return -1.0;
     {
         std::lock_guard<std::mutex> g(streamMu_);

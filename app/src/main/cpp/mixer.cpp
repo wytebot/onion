@@ -149,7 +149,7 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 if (t->fx) t->fx->setTempo((float)bpm_.load(std::memory_order_relaxed));   // before the early-outs, so a muted track is current
                 if (t->frames == 0 || !t->data || t->mute.load(std::memory_order_relaxed)) continue;
                 if (anySolo && !t->solo.load(std::memory_order_relaxed)) continue;
-                const float fader = std::isfinite(t->volume.load(std::memory_order_relaxed)) ? std::max(0.f, std::min(1.5f, t->volume.load(std::memory_order_relaxed))) : 1.f;
+                const float fader = std::isfinite(t->volume.load(std::memory_order_relaxed)) ? std::max(0.f, std::min(kTrackGainMaxLinear, t->volume.load(std::memory_order_relaxed))) : 1.f;
                 const float lift = t->autoGain.load(std::memory_order_relaxed);
                 const float vol = fader * (std::isfinite(lift) && lift >= 1.f ? std::min(lift, 6.f) : 1.f);   // auto-level trim sits under the fader; 6x = the +15 dB cap
                 const float pan = std::isfinite(t->pan.load(std::memory_order_relaxed)) ? std::max(-1.f, std::min(1.f, t->pan.load(std::memory_order_relaxed))) : 0.f;
@@ -289,20 +289,8 @@ void Mixer::renderChunk(float* out, int32_t n, SpscRing* mon) {
     pend_ = look_;
 
     // The monitor is added after the limiter, so it keeps its own latency.
-    if (mon && monitorOn_.load(std::memory_order_relaxed) && recording_.load(std::memory_order_relaxed)) {
-        if (flushMonitor_.exchange(false)) mon->discard(mon->available());
-        size_t avail = mon->available();
-        if (avail > (size_t)n * 4) mon->discard(avail - (size_t)n * 2);  // keep monitor latency bounded
-        float tmp[2048];
-        int32_t done = 0;
-        while (done < n) {
-            int32_t chunk = std::min<int32_t>(n - done, 2048);
-            size_t got = mon->read(tmp, (size_t)chunk);
-            for (size_t i = 0; i < got; i++) { out[2 * (done + i)] += tmp[i]; out[2 * (done + i) + 1] += tmp[i]; }
-            if ((int32_t)got < chunk) break;
-            done += chunk;
-        }
-    }
+    if (mon && monitorOn_.load(std::memory_order_relaxed) && (recording_.load(std::memory_order_relaxed) || idleMon_.load(std::memory_order_relaxed)))
+        addMonitor(out, n, mon);
 
     const int64_t np = base + n;
     if (!recording_.load(std::memory_order_relaxed) && np >= total_.load(std::memory_order_relaxed)) {
@@ -314,8 +302,37 @@ void Mixer::renderChunk(float* out, int32_t n, SpscRing* mon) {
     }
 }
 
+void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
+    if (flushMonitor_.exchange(false)) { mon->discard(mon->available()); monFx_->requestReset(); }
+    size_t avail = mon->available();
+    if (avail > (size_t)n * 4) mon->discard(avail - (size_t)n * 2);  // keep monitor latency bounded
+    monFx_->setTempo((float)bpm_.load(std::memory_order_relaxed));
+    const bool fx = monFx_->active();   // also true while a switched-off effect fades or a tail rings out
+    int32_t done = 0;
+    while (done < n) {
+        const int32_t chunk = std::min<int32_t>(n - done, 2048);
+        const size_t got = mon->read(monTmp_, (size_t)chunk);
+        if (!fx) {
+            for (size_t i = 0; i < got; i++) { out[2 * (done + i)] += monTmp_[i]; out[2 * (done + i) + 1] += monTmp_[i]; }
+            if ((int32_t)got < chunk) break;
+        } else {
+            // Mono mic into the stereo chain. Missing frames are silence, so echo and reverb tails keep ringing after the voice stops.
+            for (int32_t i = 0; i < chunk; i++) { const float v = (size_t)i < got ? monTmp_[i] : 0.f; monSt_[2 * i] = v; monSt_[2 * i + 1] = v; }
+            monFx_->process(monSt_, chunk);
+            for (int32_t i = 0; i < 2 * chunk; i++) { const float v = monSt_[i]; out[2 * (size_t)done + i] += std::isfinite(v) ? v : 0.f; }
+        }
+        done += chunk;
+    }
+    if (fx) for (int32_t i = 0; i < 2 * n; i++) out[i] = std::max(-1.f, std::min(1.f, out[i]));   // effects can boost; never clip the stream
+}
+
 void Mixer::render(float* out, int32_t frames, SpscRing* mon) {
     std::fill(out, out + 2 * (size_t)frames, 0.f);
+    // Transport stopped but the mic is open for monitoring: no beat, only the live voice (through the monitor effects).
+    if (!running_.load(std::memory_order_acquire)) {
+        if (mon && monitorOn_.load(std::memory_order_relaxed) && idleMon_.load(std::memory_order_relaxed)) addMonitor(out, frames, mon);
+        return;
+    }
     for (int32_t done = 0; done < frames && running_.load(std::memory_order_acquire);) {
         const int32_t n = std::min<int32_t>(kChunk, frames - done);
         renderChunk(out + 2 * (size_t)done, n, mon);

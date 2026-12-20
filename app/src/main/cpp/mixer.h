@@ -12,6 +12,11 @@
 
 namespace onion {
 
+// Fader range of every layer: -48 dB to +9 dB (linear 0 .. 10^(9/20)). Mirrors VolumeScale.kt.
+constexpr float kFaderMaxLinear = 2.8183829f;
+// A track's total gain: its layer fader times its own clip volume, each up to +9 dB, so up to +18 dB together. Mirrors VolumeScale.MAX_TRACK_LINEAR.
+constexpr float kTrackGainMaxLinear = kFaderMaxLinear * kFaderMaxLinear;
+
 struct Track {
     std::string id;
     std::shared_ptr<MappedFile> map;   // keeps the mapping alive
@@ -38,7 +43,7 @@ struct Track {
 // until Mixer destruction so a callback can never observe freed list storage.
 class Mixer {
 public:
-    explicit Mixer(int sampleRate) : rate_(sampleRate) { initLimiter(); publishSnapshotLocked(); }
+    explicit Mixer(int sampleRate) : rate_(sampleRate), monFx_(new FxChain(sampleRate)) { initLimiter(); publishSnapshotLocked(); }
     ~Mixer() { stopPager(); }
 
     void setTrack(std::shared_ptr<Track> t);
@@ -56,6 +61,10 @@ public:
     int64_t totalFrames() const { return total_.load(); }
     void setMetronome(bool on, int bpm) { bpm_.store(bpm < 30 ? 30 : bpm); metro_.store(on); }
     void setMonitor(bool on) { monitorOn_.store(on); if (on) flushMonitor_.store(true); }
+    /** True while the mic is open only for monitoring (no take running): the monitor then plays with the transport stopped too. */
+    void setIdleMonitor(bool on) { idleMon_.store(on); }
+    /** Any thread. The effect chain the live monitor runs through; the same settings the armed layer's effects will have on the take. */
+    void setMonitorFx(const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset) { monFx_->set(key, enabled, amount, mixPercent, preset); }
     int rate() const { return rate_; }
     /** Asks the OS to read every track's audio into the page cache (call off the audio thread: play, seek, record start). */
     void prefetch();
@@ -75,6 +84,11 @@ public:
 
 private:
     int rate_;
+    std::unique_ptr<FxChain> monFx_;   // live monitor effects (audio thread processes; any thread sets)
+    std::atomic<bool> idleMon_{false};
+    float monTmp_[2048];
+    float monSt_[2 * 2048];
+    void addMonitor(float* out, int32_t n, SpscRing* mon);   // audio thread: mic ring -> monitor effects -> added to out
     std::mutex mu_;
     std::vector<std::shared_ptr<Track>> tracks_;
     std::vector<std::unique_ptr<std::vector<std::shared_ptr<Track>>>> retiredSnapshots_;
