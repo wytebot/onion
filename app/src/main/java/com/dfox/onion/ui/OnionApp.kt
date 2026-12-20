@@ -1,5 +1,6 @@
 package com.dfox.onion.ui
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
 import com.dfox.onion.ui.studio.StudioToast
@@ -13,6 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.dfox.onion.OnionViewModel
@@ -55,6 +57,17 @@ fun OnionApp(vm: OnionViewModel) {
 
     fun go(route: String) { nav.navigate(route) { launchSingleTop = true } }
 
+    // Remember which project is open in the studio so it can be offered back if Android kills the app (see OnionViewModel.markStudio).
+    val backEntry by nav.currentBackStackEntryAsState()
+    LaunchedEffect(backEntry) {
+        val e = backEntry ?: return@LaunchedEffect
+        when (e.destination.route) {
+            Routes.Studio, Routes.Fx, Routes.Saved, Routes.Review -> vm.markStudio(e.arguments?.getString("id"))
+            Routes.Library -> vm.markStudio(null)
+        }
+    }
+    val resumeId by vm.resumeOffer.collectAsStateWithLifecycle()
+
     val finishedExport by vm.exportResult.collectAsStateWithLifecycle()
     LaunchedEffect(finishedExport) {
         val job = finishedExport ?: return@LaunchedEffect
@@ -74,7 +87,7 @@ fun OnionApp(vm: OnionViewModel) {
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = C.Bg,
-        contentWindowInsets = WindowInsets(0),
+        contentWindowInsets = WindowInsets.navigationBars,      // nothing sits under the system buttons
     ) { pad ->
         NavHost(nav, startDestination = Routes.Library, modifier = Modifier.padding(pad).fillMaxSize()) {
             composable(Routes.Library) {
@@ -113,11 +126,32 @@ fun OnionApp(vm: OnionViewModel) {
     SnackbarHost(snack, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)) { data -> StudioToast(data.visuals.message) }
     }
 
+    resumeId?.let { pid ->
+        val name = ui.projects.firstOrNull { it.id == pid }?.name ?: "your project"
+        AlertDialog(
+            onDismissRequest = {}, containerColor = C.Surface2,
+            title = { Text("Continue with your project?", color = C.Text) },
+            text = { Text("Android closed Onion while you were working on “$name”. Yes opens it in the studio. No discards the project.", color = C.Text2) },
+            confirmButton = { TextButton({ vm.acceptResume()?.let { go(Routes.studio(it)) } }) { Text("Yes", color = C.Accent) } },
+            dismissButton = { TextButton({ vm.declineResume() }) { Text("No", color = C.Danger) } },
+        )
+    }
+
     ui.processing?.let { ProcessingDialog(it, ui.processingDetail, if (ui.processingBackgroundable) ({ vm.dismissProcessing() }) else null) }
 
+    // Sign in when signed out, sign out when signed in. Same account calls as Settings.
+    val act = LocalContext.current as? android.app.Activity
+    val account = if (ui.userEmail == null) {
+        SheetAction("Sign in", Icons.Default.Login) {
+            if (act == null) vm.notify("Sign-in needs the app open") else vm.signIn(act)
+        }
+    } else {
+        SheetAction("Sign out (${ui.userEmail})", Icons.Default.Logout) { vm.signOut(act) }
+    }
     if (menu) ActionSheet(
         "Onion",
         listOf(
+            account,
             SheetAction("Projects", Icons.Default.LibraryMusic) { nav.popBackStack(Routes.Library, false) },
             SheetAction("Beat library", Icons.Default.MusicNote) { go(Routes.Beats) },
             SheetAction("Onion Pro", Icons.Default.WorkspacePremium) { go(Routes.Pro) },

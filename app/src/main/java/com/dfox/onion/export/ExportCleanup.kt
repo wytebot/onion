@@ -5,7 +5,7 @@ import java.io.File
 /**
  * Deletes export files nothing refers to any more. A file is kept if a queue job or a project still points at it,
  * and if it is younger than [MIN_AGE_MS] (so a render in progress is never touched).
- * Only audio and zip exports are considered; the .dfox project archives are never deleted here.
+ * Only audio and zip exports are considered; the .onion project archives are never deleted here.
  */
 object ExportCleanup {
     private val exportExtensions = setOf("wav", "mp3", "m4a", "zip")

@@ -66,7 +66,10 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
                 TextButton(onClick = vm::refreshPro, enabled = !ui.accountBusy) { Text("Restore / refresh Pro", color = C.Accent) }
             }
         }
-        SectionTitle("Unlock everything", "Everything is free to try while you create. Exporting a mix that uses Pro features needs a plan. No automatic renewal.")
+        SectionTitle(
+            if (ui.proPlan == null) "Unlock everything" else "Upgrade your plan",
+            "Everything is free to try while you create. Exporting a mix that uses Pro features needs a plan. No automatic renewal.",
+        )
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("Auto Clean, Denoise Voice and Auto Key Corrector", "Premium bass, punch, reverb, delay and telephone cards", "Premium pitch correction and stereo movement", "Preview Pro sounds before paying", "Export finished mixes while your Pro plan is active").forEach { item ->
                 Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.CheckCircle, null, tint = C.Accent, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)); Text(item, color = C.Text2, fontSize = 12.sp) }
@@ -80,7 +83,8 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
             FilterChip(currency == "NGN", { currency = "NGN" }, { Text("Pay in ₦ · NGN") })
         }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            PLANS.forEach { plan ->
+            // The plan you are subscribed to is not offered again. The others stay for upgrading.
+            PLANS.filter { it.id != ui.proPlan }.forEach { plan ->
                 val shape = RoundedCornerShape(16.dp)
                 Row(Modifier.fillMaxWidth().clip(shape).background(C.Surface).border(1.dp, if (plan.popular) C.Accent else C.Border, shape).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

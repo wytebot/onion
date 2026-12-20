@@ -65,12 +65,13 @@ class ProjectStore(private val context: Context) {
         put("id", p.id); put("name", p.name); put("updated", p.updated); put("finished", p.finished)
         put("bpm", p.bpm); put("key", p.musicalKey); put("scale", p.scale); put("lyrics", p.lyrics)
         put("mixFile", p.mixFile ?: JSONObject.NULL); put("mixFormat", p.mixFormat ?: JSONObject.NULL); put("premiumUsed", p.premiumUsed)
+        p.cropStartMs?.let { put("cropStart", it) }; p.cropEndMs?.let { put("cropEnd", it) }
         put("premiumLegacy", premiumToJson(p.premiumLegacy))
         put("tracks", JSONArray(p.tracks.map { t ->
             JSONObject().put("id", t.id).put("name", t.name).put("kind", t.kind.name).put("color", t.colorIndex)
                 .put("dur", t.durationSec.toDouble()).put("file", t.audioFile ?: JSONObject.NULL)
                 .put("vol", t.volume.toDouble()).put("pan", t.pan.toDouble()).put("mute", t.muted).put("solo", t.solo)
-                .put("offset", t.offsetMs).put("trimStart", t.trimStartMs).put("trimEnd", t.trimEndMs).put("fadeIn", t.fadeInMs).put("fadeOut", t.fadeOutMs).put("autoOn", t.automationEnabled).put("autoStart", t.automationStartVolume.toDouble()).put("autoEnd", t.automationEndVolume.toDouble()).put("premium", premiumToJson(t.premiumUses)).put("fx", fxTo(t.effects)).put("created", t.createdAt).put("src", t.sourceFile ?: JSONObject.NULL)
+                .put("offset", t.offsetMs).put("trimStart", t.trimStartMs).put("trimEnd", t.trimEndMs).put("fadeIn", t.fadeInMs).put("fadeOut", t.fadeOutMs).put("autoOn", t.automationEnabled).put("autoStart", t.automationStartVolume.toDouble()).put("autoEnd", t.automationEndVolume.toDouble()).put("premium", premiumToJson(t.premiumUses)).put("fx", fxTo(t.effects)).put("created", t.createdAt).put("src", t.sourceFile ?: JSONObject.NULL).put("lane", t.laneId ?: JSONObject.NULL)
         }))
         put("saved", JSONArray(p.savedSettings.map { s ->
             JSONObject().put("id", s.id).put("trackId", s.trackId).put("trackName", s.trackName).put("at", s.savedAt)
@@ -92,6 +93,7 @@ class ProjectStore(private val context: Context) {
                 effects = fxFrom(t.optJSONObject("fx")), createdAt = t.optLong("created"), sourceFile = t.optString("src").takeIf { !t.isNull("src") && it.isNotEmpty() },
                 trimStartMs = t.optInt("trimStart", 0), trimEndMs = t.optInt("trimEnd", 0), fadeInMs = t.optInt("fadeIn", 0), fadeOutMs = t.optInt("fadeOut", 0), automationEnabled = t.optBoolean("autoOn", false), automationStartVolume = t.optDouble("autoStart", 1.0).toFloat(), automationEndVolume = t.optDouble("autoEnd", 1.0).toFloat(),
                 premiumUses = premiumFromJson(t.optJSONArray("premium")),
+                laneId = t.optString("lane").takeIf { !t.isNull("lane") && it.isNotEmpty() },
             )
         }
         // Migration: projects saved before the manifest only had the boolean flag. Keep them premium, with one legacy row.
@@ -104,6 +106,8 @@ class ProjectStore(private val context: Context) {
             mixFile = o.optString("mixFile").takeIf { !o.isNull("mixFile") && it.isNotEmpty() },
             mixFormat = o.optString("mixFormat").takeIf { !o.isNull("mixFormat") && it.isNotEmpty() },
             premiumLegacy = legacy,
+            cropStartMs = o.optInt("cropStart", -1).takeIf { it >= 0 && o.has("cropStart") },
+            cropEndMs = o.optInt("cropEnd", -1).takeIf { it >= 0 && o.has("cropEnd") },
             tracks = trackList,
             savedSettings = (0 until saved.length()).map { i ->
                 val s = saved.getJSONObject(i)

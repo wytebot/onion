@@ -287,37 +287,75 @@ fun MixerCard(
     }
 }
 
-/** Time Shift: move a clip earlier or later without touching its audio. */
+/**
+ * Time Shift, live: the clip moves while the slider drags, so there is no Apply step. Done only closes the sheet.
+ * The undo step is taken when the sheet opens.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TimeShiftSheet(track: Track, onApply: (Int) -> Unit, onDismiss: () -> Unit) {
-    var delta by remember { mutableStateOf(0) }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
+fun TimeShiftSheet(track: Track, onChange: (Int) -> Unit, onDone: () -> Unit) {
+    val base = remember(track.id) { track.offsetMs }                    // where the clip started when the sheet opened
+    var delta by remember(track.id) { mutableStateOf(0) }
+    fun set(d: Int) { delta = d; onChange(base + d) }
+    ModalBottomSheet(onDismissRequest = onDone, containerColor = C.Surface2) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("TIME SHIFT", color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Text(track.name, color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("Move this clip earlier or later without changing its audio. Negative values pull it earlier to fix latency.", color = C.Text2, fontSize = 13.sp)
+            Text("Move this clip earlier or later without changing its audio. Negative values pull it earlier to fix latency. The clip moves as you drag.", color = C.Text2, fontSize = 13.sp)
             Row {
                 Text("Shift", color = C.Text2, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Text("${if (delta > 0) "+" else ""}$delta ms", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
-            Slider(delta.toFloat(), { delta = it.roundToInt() }, valueRange = -300f..300f, colors = studioSliderColors())
+            Slider(delta.toFloat(), { set(it.roundToInt()) }, valueRange = -300f..300f, colors = studioSliderColors())
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(-50, -10, 10, 50).forEach { v ->
-                    OutlinedButton({ delta = (delta + v).coerceIn(-300, 300) }, border = BorderStroke(1.dp, C.BorderStrong)) {
+                    OutlinedButton({ set((delta + v).coerceIn(-300, 300)) }, border = BorderStroke(1.dp, C.BorderStrong)) {
                         Text("${if (v > 0) "+" else ""}$v ms", color = C.Text)
                     }
                 }
-                TextButton({ delta = 0 }) { Text("Reset", color = C.Text2) }
+                TextButton({ set(0) }) { Text("Reset", color = C.Text2) }
             }
             Text(
-                "Clip starts at %.2fs%s".format(track.offsetMs / 1000f, if (delta != 0) " → %.2fs".format((track.offsetMs + delta) / 1000f) else ""),
+                "Clip starts at %.2fs%s".format(base / 1000f, if (delta != 0) " → %.2fs".format((base + delta) / 1000f) else ""),
                 color = C.Text3, fontSize = 12.sp,
             )
             androidx.compose.material3.Button(
-                onClick = { onApply(delta); onDismiss() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                onClick = onDone, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = C.AccentInk, contentColor = Color.White),
-            ) { Text("Apply shift", fontWeight = FontWeight.SemiBold) }
+            ) { Text("Done", fontWeight = FontWeight.SemiBold) }
+        }
+    }
+}
+
+/**
+ * A single Strength slider (0..100) in a sheet. [live]: changes apply as you drag and the button only closes the sheet.
+ * Otherwise the change applies when the confirm button is tapped (for work that renders a new take).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StrengthSheet(
+    title: String, subtitle: String, initial: Int, live: Boolean, confirmLabel: String,
+    onChange: (Int) -> Unit, onConfirm: (Int) -> Unit, onDismiss: () -> Unit,
+) {
+    var value by remember { mutableStateOf(initial) }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title.uppercase(), color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = C.Text2, fontSize = 13.sp)
+            Row {
+                Text("Strength", color = C.Text2, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text("$value%", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Slider(
+                value.toFloat(),
+                { v -> value = v.roundToInt(); if (live) onChange(value) },
+                valueRange = 0f..100f, colors = studioSliderColors(),
+            )
+            androidx.compose.material3.Button(
+                onClick = { if (!live) onConfirm(value); onDismiss() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = C.AccentInk, contentColor = Color.White),
+            ) { Text(confirmLabel, fontWeight = FontWeight.SemiBold) }
         }
     }
 }

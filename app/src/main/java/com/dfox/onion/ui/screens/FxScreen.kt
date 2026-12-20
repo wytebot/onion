@@ -40,7 +40,7 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         OnionTopBar("Effects", onBack = onBack)
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(p.tracks, key = { it.id }) { t ->
+            items(p.tracks.distinctBy { it.lane }, key = { it.id }) { t ->
                 FilterChip(t.id == track.id, { vm.selectTrack(t.id) }, { Text(t.name) })
             }
         }
@@ -110,6 +110,6 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
                 if (track.pan == 0f) "Centre" else if (track.pan < 0) "L ${(-track.pan * 100).toInt()}" else "R ${(track.pan * 100).toInt()}")
             LabeledSlider("Timing offset", track.offsetMs.toFloat(), { vm.setOffset(id, track.id, it.toInt()) }, -500f..500f, "${track.offsetMs} ms")
         }
-        Spacer(Modifier.height(32.dp).navigationBarsPadding())
+        Spacer(Modifier.height(32.dp))
     }
 }

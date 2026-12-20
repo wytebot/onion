@@ -116,7 +116,7 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
                 { if (toMusic) { askNotifications(); vm.exportStems(id, format, publish = true) } else stemsSaveLauncher.launch("$safeName-stems.zip") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
             if (toMusic) SubtleButton("Save stems to another folder…", { stemsSaveLauncher.launch("$safeName-stems.zip") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
             SubtleButton("Share stems", { askNotifications(); vm.exportStems(id, format) }, Modifier.fillMaxWidth(), icon = Icons.Default.IosShare)
-            SubtleButton("Export editable project (.dfox)", { vm.exportDfox(id) }, Modifier.fillMaxWidth(), icon = Icons.Default.Archive)
+            SubtleButton("Export editable project (.onion)", { vm.exportOnion(id) }, Modifier.fillMaxWidth(), icon = Icons.Default.Archive)
             if (p.premiumUsed && ui.proPlan == null) PrimaryButton("Unlock Pro to export", onPro, Modifier.fillMaxWidth(), icon = Icons.Default.WorkspacePremium)
             else SubtleButton("Onion Pro", onPro, Modifier.fillMaxWidth(), icon = Icons.Default.WorkspacePremium)
         }

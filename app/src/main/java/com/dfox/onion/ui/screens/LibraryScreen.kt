@@ -34,6 +34,17 @@ fun LibraryScreen(vm: OnionViewModel, onOpen: (String) -> Unit, onMenu: () -> Un
     var actionsFor by remember { mutableStateOf<Project?>(null) }
     var renaming by remember { mutableStateOf<Project?>(null) }
     var deleting by remember { mutableStateOf<Project?>(null) }
+    // Download a finished project. Android 10+ saves straight to Music/Onion; Android 8-9 asks where to put it.
+    var pickFor by remember { mutableStateOf<Project?>(null) }
+    val pickDestination = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        pickFor?.let { p -> if (uri != null) vm.saveFinishedTo(p.id, uri) }
+        pickFor = null
+    }
+    fun download(p: Project) {
+        if (!vm.downloadNeedsPicker) vm.downloadFinished(p.id)
+        else if (!vm.hasSavedMix(p.id)) vm.notify("That mix is no longer stored on this device. Open the project and save it from Review.")
+        else { pickFor = p; pickDestination.launch(com.dfox.onion.export.PublishNames.displayName(p.name, p.mixFormat ?: "wav", false)) }
+    }
     val q = ui.query.trim().lowercase()
     val inTab = ui.projects.filter { it.finished == (tab == 1) }
     val list = inTab.filter { it.name.lowercase().contains(q) }
@@ -54,7 +65,7 @@ fun LibraryScreen(vm: OnionViewModel, onOpen: (String) -> Unit, onMenu: () -> Un
         SectionTitle("Projects", if (ui.projects.isEmpty()) "Your sessions are stored on this device" else "${ui.projects.size} project${if (ui.projects.size == 1) "" else "s"} on this device")
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("New", { onOpen(vm.newProject()) }, icon = Icons.Default.Add)
-            SubtleButton("Import .dfox", { openArchive.launch(arrayOf("*/*")) }, icon = Icons.Default.Archive)
+            SubtleButton("Import .onion", { openArchive.launch(arrayOf("*/*")) }, icon = Icons.Default.Archive)
         }
         Spacer(Modifier.height(8.dp))
         TabRow(tab, containerColor = C.Bg, contentColor = C.Accent) {
@@ -77,7 +88,7 @@ fun LibraryScreen(vm: OnionViewModel, onOpen: (String) -> Unit, onMenu: () -> Un
             list.isEmpty() -> EmptyState(Icons.Default.Search, "Nothing here",
                 if (tab == 1) "No finished projects yet. Export a project and it appears here." else "No unfinished projects match.")
             tab == 1 -> LazyColumn(Modifier.weight(1f)) {
-                items(list.size) { i -> FinishedRow(list[i]) { actionsFor = list[i] } }
+                items(list.size) { i -> FinishedRow(list[i], onDownload = { download(list[i]) }) { actionsFor = list[i] } }
             }
             else -> LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -88,12 +99,12 @@ fun LibraryScreen(vm: OnionViewModel, onOpen: (String) -> Unit, onMenu: () -> Un
             Icon(Icons.Default.Shield, null, tint = C.Text3, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(6.dp)); Text("Saved locally on this device", color = C.Text3, fontSize = 12.sp)
         }
-        Spacer(Modifier.navigationBarsPadding())
     }
 
     actionsFor?.let { p ->
         ActionSheet(p.name, listOf(
             SheetAction("Open", Icons.Default.OpenInNew) { onOpen(p.id) },
+            *(if (p.finished) arrayOf(SheetAction("Download to device", Icons.Default.Download) { download(p) }) else emptyArray<SheetAction>()),
             SheetAction("Rename", Icons.Default.Edit) { renaming = p },
             SheetAction("Saved settings", Icons.Default.History) { onSettingsOf(p.id) },
             SheetAction("Duplicate", Icons.Default.ContentCopy) { vm.duplicate(p.id) },
@@ -124,7 +135,7 @@ private fun ProjectCard(p: Project, i: Int, onOpen: () -> Unit, onMore: () -> Un
 }
 
 @Composable
-private fun FinishedRow(p: Project, onMore: () -> Unit) {
+private fun FinishedRow(p: Project, onDownload: () -> Unit, onMore: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(C.AccentSoft), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.PlayArrow, "Play ${p.name}", tint = C.Accent)
@@ -134,6 +145,7 @@ private fun FinishedRow(p: Project, onMore: () -> Unit) {
             Text(p.name, fontWeight = FontWeight.SemiBold, color = C.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(p.updated)) + (p.mixFormat?.let { " · ${it.uppercase()}" } ?: ""), fontSize = 12.sp, color = C.Text2)
         }
+        IconButton(onDownload) { Icon(Icons.Default.Download, "Download ${p.name} to device", tint = C.Accent) }
         IconButton(onMore) { Icon(Icons.Default.MoreVert, "Options for ${p.name}") }
     }
 }
