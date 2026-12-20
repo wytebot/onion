@@ -1,5 +1,6 @@
 package com.dfox.onion.ui
 
+import androidx.navigation.NavBackStackEntry
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
@@ -44,6 +45,10 @@ object Routes {
     fun result(jobId: String) = "result/$jobId"
 }
 
+
+/** A route argument, or "" if the entry has none. Screens already treat an unknown id as "not found" and go back. */
+private fun NavBackStackEntry.argId(key: String = "id"): String = arguments?.getString(key).orEmpty()
+
 @Composable
 fun OnionApp(vm: OnionViewModel) {
     val nav = rememberNavController()
@@ -75,6 +80,9 @@ fun OnionApp(vm: OnionViewModel) {
         go(Routes.result(job))
     }
 
+    val savedToFinished by vm.showFinished.collectAsStateWithLifecycle()
+    LaunchedEffect(savedToFinished) { if (savedToFinished) nav.popBackStack(Routes.Library, false) }   // the library consumes the flag and opens Finished
+
     val link by vm.deepLink.collectAsStateWithLifecycle()
     LaunchedEffect(link, ui.loaded) {
         val id = link ?: return@LaunchedEffect
@@ -95,23 +103,23 @@ fun OnionApp(vm: OnionViewModel) {
                     onSettingsOf = { go(Routes.saved(it)) })
             }
             composable(Routes.Studio, listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                val id = e.arguments!!.getString("id")!!
+                val id = e.argId()
                 StudioScreen(vm, id, onBack = { nav.popBackStack() }, onFx = { go(Routes.fx(id)) }, onReview = { go(Routes.review(id)) },
                     onSaved = { go(Routes.saved(id)) })
             }
             composable(Routes.Fx, listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                FxScreen(vm, e.arguments!!.getString("id")!!, onBack = { nav.popBackStack() })
+                FxScreen(vm, e.argId(), onBack = { nav.popBackStack() })
             }
             composable(Routes.Saved, listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                val id = e.arguments!!.getString("id")!!
+                val id = e.argId()
                 SavedSettingsScreen(vm, id, onBack = { nav.popBackStack() }, onOpenStudio = { go(Routes.studio(id)) })
             }
             composable(Routes.Review, listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                ReviewScreen(vm, e.arguments!!.getString("id")!!, onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) },
+                ReviewScreen(vm, e.argId(), onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) },
                     onListen = { go(Routes.result(it)) })
             }
             composable(Routes.Result, listOf(navArgument("jobId") { type = NavType.StringType })) { e ->
-                ExportResultScreen(vm, e.arguments!!.getString("jobId")!!, onBack = { nav.popBackStack() },
+                ExportResultScreen(vm, e.argId("jobId"), onBack = { nav.popBackStack() },
                     onDone = { nav.popBackStack(Routes.Library, false) })
             }
             composable(Routes.Pro) { ProScreen(vm, onBack = { nav.popBackStack() }) }

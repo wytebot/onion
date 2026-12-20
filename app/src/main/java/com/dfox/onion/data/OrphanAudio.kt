@@ -31,6 +31,7 @@ object OrphanAudio {
         for (p in projects) for (t in p.tracks) {
             t.audioFile?.let { out += it.substringAfterLast('/') }
             t.sourceFile?.let { out += it.substringAfterLast('/') }
+            t.render?.let { out += it.base.substringAfterLast('/'); out += it.last.substringAfterLast('/') }
         }
         return out
     }

@@ -42,7 +42,7 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(ui.userEmail ?: "Not signed in", color = C.Text, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (ui.proPlan != null) "Pro ${ui.proPlan!!.name.lowercase()} · until " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(ui.proExpiresAt))
+                    if (ui.proPlan != null) "Pro ${ui.proPlan?.name.orEmpty().lowercase()} · until " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(ui.proExpiresAt))
                     else if (ui.userEmail != null) "No active Pro plan" else "Sign in to buy or restore Pro",
                     color = C.Text2, fontSize = 12.sp,
                 )
@@ -145,7 +145,7 @@ fun SettingsScreen(vm: OnionViewModel, onBack: () -> Unit, onPro: () -> Unit, on
         Text("Version ${com.dfox.onion.BuildConfig.VERSION_NAME} (${com.dfox.onion.BuildConfig.VERSION_CODE})", Modifier.fillMaxWidth().padding(8.dp), color = C.Text3, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         ListRow(Icons.Default.Headphones, "Audio & latency", { info = "Audio & latency" to "Use wired or USB headphones for live monitoring; Bluetooth adds 150–300 ms, so Onion keeps monitoring off over Bluetooth and shifts takes by an estimate of the delay. Android devices differ in latency. Pick a supported input and close other apps that use the microphone." })
         ListRow(Icons.Default.Vibration, "Haptic feedback: ${if (ui.hapticsOn) "On" else "Off"}", vm::toggleHaptics)
-        ListRow(Icons.Default.Timer, when { ui.calibrating -> "Calibrating… keep quiet"; ui.latencyMs != null -> "Calibrate mic timing (${ui.latencyMs!!.toInt()} ms)"; else -> "Calibrate mic timing" }, { if (!ui.calibrating) calibInfo = true })
+        ListRow(Icons.Default.Timer, when { ui.calibrating -> "Calibrating… keep quiet"; ui.latencyMs != null -> "Calibrate mic timing (${(ui.latencyMs ?: 0f).toInt()} ms)"; else -> "Calibrate mic timing" }, { if (!ui.calibrating) calibInfo = true })
         ListRow(Icons.Default.WorkspacePremium, "Onion Pro", onPro)
         ListRow(Icons.Default.Folder, "Storage & backups", { info = "Storage & backups" to "Projects and recordings are stored locally. Keep free space for recording and exports, and export editable archives for manual backup." })
         ListRow(Icons.AutoMirrored.Filled.HelpOutline, "Tutorials & help", onHelp)

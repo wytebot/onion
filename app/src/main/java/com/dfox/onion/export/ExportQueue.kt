@@ -109,6 +109,12 @@ object ExportHub {
     }
 
     /** Called by the worker when claimNext found nothing. True means the worker may stop (nothing arrived meanwhile). */
+    /** The system stopped the service (its time limit): release the drain lock and queue again the job that was rendering. */
+    fun pauseDrain() = synchronized(lock) {
+        draining = false
+        mutate { list -> list.map { if (it.state == JobState.Rendering) it.copy(state = JobState.Queued, message = null) else it } }
+    }
+
     fun finishDrain(): Boolean = synchronized(lock) {
         if (ExportQueueLogic.nextQueued(_jobs.value) != null) false else { draining = false; true }
     }

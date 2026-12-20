@@ -39,10 +39,22 @@ data class Track(
      * Lane-level settings (volume, pan, mute, solo, effects, automation) are kept equal across the lane's clips.
      */
     val laneId: String? = null,
+    /** How the audio was rendered (voice stage and Auto tools); null for a take nothing was applied to. See [TrackRender]. */
+    val render: TrackRender? = null,
+    /** Strength of Auto Fade when it set this clip's fades (it only counts while the fades still match). */
+    val autoFadeStrength: Int? = null,
+    /**
+     * This clip's own volume, a plain linear gain like [volume] (1.0 = 0 dB). Unlike [volume] it is NOT shared across the lane:
+     * the engine plays layer fader times clip volume, so one clip can be raised or lowered alone.
+     */
+    val clipVolume: Float = 1f,
 )
 
 /** The lane a clip belongs to. A clip without a [Track.laneId] is its own lane. */
 val Track.lane: String get() = laneId ?: id
+
+/** The gain the audio engine and the export use for this clip: the layer fader times the clip's own volume. */
+val Track.effectiveVolume: Float get() = VolumeScale.effective(volume, clipVolume)
 
 data class SavedSetting(
     val id: String = uid(),

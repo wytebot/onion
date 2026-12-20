@@ -7,6 +7,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+const val SAVE_FAILED_MESSAGE = "Couldn't save your project: storage problem. Your last saved version is kept, and we will try again on your next change."
+
 /**
  * Local-first persistence: one JSON file per project in filesDir/projects.
  * Audio lives next to it in filesDir/audio/<projectId>/ (written by the native engine in milestone 2).
@@ -23,10 +25,9 @@ class ProjectStore(private val context: Context) {
         }.sortedByDescending { it.updated }
     }
 
+    /** Saves atomically (see [AtomicFile]). Throws if the project could not be written; the last saved version is then kept. */
     suspend fun save(p: Project) = withContext(Dispatchers.IO) {
-        val tmp = File(dir, "${p.id}.json.tmp")
-        tmp.writeText(projectTo(p).toString())
-        tmp.renameTo(File(dir, "${p.id}.json"))
+        AtomicFile.write(File(dir, "${p.id}.json"), projectTo(p).toString().toByteArray(Charsets.UTF_8))
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
@@ -61,6 +62,18 @@ class ProjectStore(private val context: Context) {
         }
         return out
     }
+    private fun renderToJson(r: TrackRender) = JSONObject().put("base", r.base).put("last", r.last).put("tune", r.tune).put("shift", r.shift)
+        .put("tuneLabel", r.tuneLabel ?: JSONObject.NULL).put("shiftLabel", r.shiftLabel ?: JSONObject.NULL)
+        .put("steps", JSONArray(r.steps.map { JSONObject().put("k", it.key).put("s", it.strength) }))
+    private fun renderFromJson(o: JSONObject): TrackRender? {
+        val base = o.optString("base").takeIf { it.isNotEmpty() } ?: return null
+        val last = o.optString("last").takeIf { it.isNotEmpty() } ?: return null
+        val steps = o.optJSONArray("steps")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { st -> st.optString("k").takeIf { k -> autoTool(k) != null }?.let { k -> AutoStep(k, st.optInt("s").coerceIn(0, 100)) } } } }.orEmpty()
+        return TrackRender(
+            base, last, o.optInt("tune").coerceIn(0, 100), o.optInt("shift"),
+            if (o.isNull("tuneLabel")) null else o.optString("tuneLabel"), if (o.isNull("shiftLabel")) null else o.optString("shiftLabel"), steps,
+        )
+    }
     private fun projectTo(p: Project) = JSONObject().apply {
         put("id", p.id); put("name", p.name); put("updated", p.updated); put("finished", p.finished)
         put("bpm", p.bpm); put("key", p.musicalKey); put("scale", p.scale); put("lyrics", p.lyrics)
@@ -70,8 +83,9 @@ class ProjectStore(private val context: Context) {
         put("tracks", JSONArray(p.tracks.map { t ->
             JSONObject().put("id", t.id).put("name", t.name).put("kind", t.kind.name).put("color", t.colorIndex)
                 .put("dur", t.durationSec.toDouble()).put("file", t.audioFile ?: JSONObject.NULL)
-                .put("vol", t.volume.toDouble()).put("pan", t.pan.toDouble()).put("mute", t.muted).put("solo", t.solo)
+                .put("vol", t.volume.toDouble()).put("clipVol", t.clipVolume.toDouble()).put("pan", t.pan.toDouble()).put("mute", t.muted).put("solo", t.solo)
                 .put("offset", t.offsetMs).put("trimStart", t.trimStartMs).put("trimEnd", t.trimEndMs).put("fadeIn", t.fadeInMs).put("fadeOut", t.fadeOutMs).put("autoOn", t.automationEnabled).put("autoStart", t.automationStartVolume.toDouble()).put("autoEnd", t.automationEndVolume.toDouble()).put("premium", premiumToJson(t.premiumUses)).put("fx", fxTo(t.effects)).put("created", t.createdAt).put("src", t.sourceFile ?: JSONObject.NULL).put("lane", t.laneId ?: JSONObject.NULL)
+                .put("render", t.render?.let(::renderToJson) ?: JSONObject.NULL).put("autoFade", t.autoFadeStrength ?: JSONObject.NULL)
         }))
         put("saved", JSONArray(p.savedSettings.map { s ->
             JSONObject().put("id", s.id).put("trackId", s.trackId).put("trackName", s.trackName).put("at", s.savedAt)
@@ -88,12 +102,14 @@ class ProjectStore(private val context: Context) {
                 kind = runCatching { TrackKind.valueOf(t.getString("kind")) }.getOrDefault(TrackKind.Vocal),
                 colorIndex = t.optInt("color"), durationSec = t.optDouble("dur", 0.0).toFloat(),
                 audioFile = t.optString("file").takeIf { !t.isNull("file") && it.isNotEmpty() },
-                volume = t.optDouble("vol", 1.0).toFloat(), pan = t.optDouble("pan", 0.0).toFloat(),
+                volume = t.optDouble("vol", 1.0).toFloat(), clipVolume = VolumeScale.clamp(t.optDouble("clipVol", 1.0).toFloat()), pan = t.optDouble("pan", 0.0).toFloat(),
                 muted = t.optBoolean("mute"), solo = t.optBoolean("solo"), offsetMs = t.optInt("offset"),
                 effects = fxFrom(t.optJSONObject("fx")), createdAt = t.optLong("created"), sourceFile = t.optString("src").takeIf { !t.isNull("src") && it.isNotEmpty() },
                 trimStartMs = t.optInt("trimStart", 0), trimEndMs = t.optInt("trimEnd", 0), fadeInMs = t.optInt("fadeIn", 0), fadeOutMs = t.optInt("fadeOut", 0), automationEnabled = t.optBoolean("autoOn", false), automationStartVolume = t.optDouble("autoStart", 1.0).toFloat(), automationEndVolume = t.optDouble("autoEnd", 1.0).toFloat(),
                 premiumUses = premiumFromJson(t.optJSONArray("premium")),
                 laneId = t.optString("lane").takeIf { !t.isNull("lane") && it.isNotEmpty() },
+                render = t.optJSONObject("render")?.let(::renderFromJson),
+                autoFadeStrength = if (t.isNull("autoFade") || !t.has("autoFade")) null else t.optInt("autoFade").coerceIn(0, 100),
             )
         }
         // Migration: projects saved before the manifest only had the boolean flag. Keep them premium, with one legacy row.

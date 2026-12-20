@@ -12,7 +12,7 @@ val EFFECTS: List<FxDef> = listOf(
     FxDef("pitch", "Pitch Shift", "Pitch", listOf("Natural", "Down 5 semitones", "Down 1 octave", "Up 5 semitones", "Up 1 octave")),
     FxDef("compressor", "Compressor", "Comp", listOf("Vocal leveler", "Gentle", "Vocal", "Rap punch", "Heavy", "Massive")),
     FxDef("eq", "Equalizer", "EQ", listOf("Vocal clarity", "Brightness", "Mid-range scoop", "Low and high boost", "Deep & clear", "Telephone", "Behind you")),
-    FxDef("echo", "Echo / Delay", "Echo", listOf("Right to left", "8th note bounce", "Resonant buzz", "Slinky", "Coin drop", "Slapback", "Dotted quarter", "Ping-pong", "Triplet bounce")),
+    FxDef("echo", "Echo / Delay", "Echo", listOf("Right to left", "8th note bounce", "Resonant buzz", "Slinky", "Coin drop", "Slapback", "Dotted quarter", "Ping-pong", "Triplet bounce", "Quarter note", "Sixteenth note")),
     FxDef("reverb", "Reverb", "Reverb", listOf("Stereo width", "Large hall", "Small club", "Long and narrow", "Cathedral", "Medium room")),
     FxDef("bass", "Bass Boost", "Bass", listOf("Warmth", "Deep bass", "Bass lift", "Massive deep")),
     FxDef("chorus", "Chorus / Doubler", "Chorus", listOf("Subtle double", "Wide chorus", "Thick vocal")),
@@ -52,12 +52,12 @@ val FxDef.native: Boolean get() = true
 fun fxDef(key: String): FxDef = EFFECTS.first { it.key == key }
 
 /**
- * Slider response, like a volume fader: a short move already makes a clear difference.
- * The stored Amount/Mix stays a plain 0..100 value (presets and genre cards are tuned to it); only the slider is bent, so a thumb at 10% means 32%,
- * at 25% means 50%, at 50% means 71%. Effects whose Amount is a pitch/frequency/rate (ring mods, sweeps, voice characters, wah, high-pass) keep a straight slider.
+ * Slider response, like a volume fader: a short move already makes a heavy difference.
+ * The stored Amount/Mix stays a plain 0..100 value (presets and genre cards are tuned to it); only the slider is bent, so a thumb at 10% means 40%,
+ * at 25% means 58%, at 50% means 76%. (That value is then shaped again by OboeAudioEngine.strengthCurve before it reaches the DSP.) Effects whose Amount is a pitch/frequency/rate (ring mods, sweeps, voice characters, wah, high-pass) keep a straight slider.
  */
-private val STRAIGHT_AMOUNT_FX = setOf("pitch", "highpass", "ringRobot", "ringBell", "ringTremor", "sweepLow", "sweepBand", "sweepTide", "voiceHigh", "voiceBaby", "autowah")
-private const val SLIDER_CURVE = 0.5f
+private val STRAIGHT_AMOUNT_FX = setOf("pitch", "highpass", "ringRobot", "ringBell", "ringTremor", "sweepLow", "sweepBand", "sweepTide", "voiceHigh", "voiceBaby", "autowah", "autopan")
+private const val SLIDER_CURVE = 0.4f
 fun fxAmountTapered(key: String) = key !in STRAIGHT_AMOUNT_FX
 /** Slider thumb position (0..100) -> stored value (0..100). */
 fun sliderToValue(pos: Float, tapered: Boolean = true): Int {
@@ -89,7 +89,7 @@ val PHONE_PRO_CARDS = listOf(
     PhoneProCard("Club Slam", "Huge low end and tight hit", mapOf("bass" to 90, "transient" to 70), mapOf("bass" to "Massive deep", "transient" to "Tight decay")),
     PhoneProCard("Tight Low End", "Lifted but controlled bass", mapOf("bass" to 60, "transient" to 55), mapOf("bass" to "Bass lift", "transient" to "Tight decay")),
     PhoneProCard("Sub Bass", "Deep low-end weight", mapOf("bass" to 80), mapOf("bass" to "Deep bass")),
-    PhoneProCard("Warm Bass", "Soft rounded low end", mapOf("bass" to 55), mapOf("bass" to "Warmth")),
+    PhoneProCard("Warm Bass", "Soft rounded low end", mapOf("bass" to 90), mapOf("bass" to "Warmth")),
     PhoneProCard("Tight Punch", "Snappy attack and body", mapOf("transient" to 82, "bass" to 72, "saturation" to 48), mapOf("transient" to "Tight decay", "bass" to "Warmth", "saturation" to "Warm tape")),
     PhoneProCard("Soft Punch", "Smooth attack and full body", mapOf("transient" to 68, "bass" to 78, "saturation" to 52), mapOf("transient" to "Soft attack", "bass" to "Warmth", "saturation" to "Warm tape")),
     PhoneProCard("Subtle Air", "Light room ambience", mapOf("reverb" to 35), mapOf("reverb" to "Small club"), mapOf("reverb" to 12)),
@@ -109,8 +109,8 @@ val PHONE_PRO_CARDS = listOf(
     PhoneProCard("Hard Right", "Full right placement", pan = 1f),
     PhoneProCard("Slow Sweep", "Slow automatic stereo sweep", levels = mapOf("autopan" to 100), presets = mapOf("autopan" to "Smooth sweep"), autoPan = true),
     PhoneProCard("Fast Flutter", "Fast automatic stereo sweep", levels = mapOf("autopan" to 100), presets = mapOf("autopan" to "Fast flutter"), autoPan = true),
-    PhoneProCard("Light Phone", "Thin filtered phone line", mapOf("eq" to 25), mapOf("eq" to "Telephone")),
-    PhoneProCard("Old Phone", "Narrow vintage handset", mapOf("eq" to 70), mapOf("eq" to "Telephone")),
+    PhoneProCard("Light Phone", "Thin filtered phone line", mapOf("eq" to 10), mapOf("eq" to "Telephone")),
+    PhoneProCard("Old Phone", "Narrow vintage handset", mapOf("eq" to 30), mapOf("eq" to "Telephone")),
     PhoneProCard("Tiny Handset", "Very small tinny speaker", mapOf("eq" to 100), mapOf("eq" to "Telephone")),
     PhoneProCard("Studio Tune", "Firm polished correction", tuneStrength = .85f),
     PhoneProCard("Pop Tune", "Modern clearly tuned lead", tuneStrength = .60f),
@@ -147,10 +147,10 @@ val PRESET_AMOUNT: Map<String, Int> = mapOf(
     "Heavy" to 82, "Right to left" to 60, "8th note bounce" to 55, "Resonant buzz" to 72, "Slinky" to 38, "Coin drop" to 48, "Stereo width" to 58, "Large hall" to 72, "Small club" to 30,
     "Long and narrow" to 55, "Cathedral" to 90, "Medium room" to 42, "Warmth" to 32, "Deep bass" to 78, "Bass lift" to 55, "Subtle double" to 25, "Wide chorus" to 72, "Thick vocal" to 55,
     "Room noise" to 45, "Strong gate" to 80, "Down 5 semitones" to 18, "Down 1 octave" to 0, "Up 5 semitones" to 82, "Up 1 octave" to 100, "Mid-range scoop" to 62, "Brightness" to 70,
-    "Low and high boost" to 68, "Vocal clarity" to 58, "Telephone" to 75, "Parametric" to 50, "Soft S control" to 32, "Strong S control" to 72, "Air control" to 45, "Warm tape" to 28,
+    "Low and high boost" to 68, "Vocal clarity" to 58, "Telephone" to 60, "Parametric" to 50, "Soft S control" to 32, "Strong S control" to 72, "Air control" to 45, "Warm tape" to 28,
     "Tube colour" to 48, "Vintage drive" to 72, "Transparent peak" to 35, "Loudness catch" to 65, "Firm ceiling" to 85, "Natural width" to 35, "Wide vocal" to 72, "Narrow centre" to 12,
     "Vocal rumble cut" to 28, "Plosive cleanup" to 80, "Thin radio" to 100, "Natural" to 50, "Classic sweep" to 42, "Jet plane" to 78, "Subtle width" to 25, "Warm phase" to 35,
-    "Deep sweep" to 80, "Vintage swirl" to 58, "Soft pulse" to 28, "Vintage tremolo" to 52, "Hard chop" to 88, "Slapback" to 30, "Dotted quarter" to 58, "Ping-pong" to 68, "Triplet bounce" to 74,
+    "Deep sweep" to 80, "Vintage swirl" to 58, "Soft pulse" to 28, "Vintage tremolo" to 52, "Hard chop" to 88, "Slapback" to 30, "Dotted quarter" to 58, "Ping-pong" to 68, "Triplet bounce" to 74, "Quarter note" to 55, "Sixteenth note" to 50,
     "Lo-fi grit" to 35, "Arcade 8-bit" to 60, "Crunch" to 80, "Smooth sweep" to 40, "Fast flutter" to 55, "Hard ping" to 70, "Robot voice" to 55, "Metallic bell" to 45, "Slow tremor" to 35,
     "Warm cassette" to 30, "Worn VHS" to 55, "Warped cassette" to 75, "Dusty record" to 30, "Heavy crackle" to 70, "Old 78" to 55, "Low-pass sweep" to 50, "Band-pass sweep" to 55,
     "Slow tide" to 40, "Super high" to 60, "Baby voice" to 75, "Behind you" to 75, "Distant voice" to 75,

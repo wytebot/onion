@@ -19,6 +19,7 @@ import com.dfox.onion.MainActivity
 object ExportNotifications {
     private const val CHANNEL = "exports"
     const val PROGRESS_ID = 4101
+    const val DEFERRED_ID = 4102
 
     fun ensureChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -57,6 +58,15 @@ object ExportNotifications {
         if (!canPost(ctx)) return
         val n = base(ctx, job.projectId).setContentTitle("Export ready").setContentText(if (job.savedUri != null) "${job.projectName} was saved to ${PublishNames.placeLabel(job.stems)}." else "${job.projectName} is ready. Open Onion to share or save it.").setAutoCancel(true).build()
         NotificationManagerCompat.from(ctx).notify(job.id.hashCode(), n)
+    }
+
+    /** Shown when a queued export could not run in the background: Android refused the start, or stopped the service for its time limit. The job stays queued. */
+    @SuppressLint("MissingPermission")
+    fun deferred(ctx: Context) {
+        ensureChannel(ctx)
+        if (!canPost(ctx)) return
+        val n = base(ctx).setContentTitle("Export paused").setContentText("Open Onion to finish your export.").setAutoCancel(true).build()
+        NotificationManagerCompat.from(ctx).notify(DEFERRED_ID, n)
     }
 
     @SuppressLint("MissingPermission")
