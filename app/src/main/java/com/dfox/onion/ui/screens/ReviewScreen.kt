@@ -53,9 +53,6 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mixMime(format))) { uri: Uri? ->
         if (uri != null) { askNotifications(); vm.exportMix(id, format, uri) }
     }
-    val stemsSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
-        if (uri != null) { askNotifications(); vm.exportStems(id, format, uri) }
-    }
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         OnionTopBar("Review", onBack = onBack)
         Box(Modifier.padding(16.dp).fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(20.dp)).background(C.Surface2), contentAlignment = Alignment.Center) {
@@ -67,7 +64,7 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
         Text("${p.tracks.size} tracks · ${fmtTime(p.lengthSec)}", Modifier.padding(horizontal = 16.dp), color = C.Text2, fontSize = 13.sp)
         if (p.premiumUsed) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (ui.proPlan == null) "This project uses Pro tools. You can preview your work for free; Pro is required to export the final mix." else "Pro tools in this project", color = C.Accent, fontSize = 12.sp)
+                Text(if (ui.proPlan == null) "This project uses Pro tools. Pro is required to download or save the final mix." else "Pro tools in this project", color = C.Accent, fontSize = 12.sp)
                 Text(p.premiumFeatureLabels.joinToString(" · "), color = C.Text2, fontSize = 11.sp)
             }
         }
@@ -87,11 +84,7 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             when (job.state) {
                                 JobState.Queued -> TextButton(onClick = { vm.cancelExport(job.id) }) { Text("Cancel") }
-                                JobState.Ready -> {
-                                    if (job.file != null) TextButton(onClick = { onListen(job.id) }) { Text("Listen") }
-                                    if (job.savedUri != null && !job.stems) TextButton(onClick = { vm.openSaved(job.id) }) { Text("Open") }
-                                    TextButton(onClick = { vm.shareJob(job.id) }) { Text("Share") }
-                                }
+                                JobState.Ready -> Unit
                                 JobState.Failed -> TextButton(onClick = { vm.retryExport(job.id) }) { Text("Retry") }
                                 JobState.Rendering -> Unit
                             }
@@ -102,21 +95,13 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
             }
         }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val previewLabel = when { ui.previewRendering -> "Rendering preview…"; ui.previewPlaying -> "Stop preview"; else -> "Preview mix" }
-            SubtleButton(previewLabel, { if (!ui.previewRendering) vm.togglePreview(id) }, Modifier.fillMaxWidth(), icon = if (ui.previewPlaying) Icons.Default.Stop else Icons.Default.PlayArrow)
-            if (ui.previewRendering) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
             val safeName = name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").ifBlank { "Onion mix" }
             val toMusic = MediaStorePublisher.available
-            // Android 10+: one tap saves into Music/Onion (mixes) or Downloads/Onion (stems). The picker stays available for any other folder.
-            PrimaryButton(if (ui.exporting) "Export running. Queue another?" else if (toMusic) "Save mix to Music" else "Save mix to device",
+            // Download: the song goes onto the device. Android 10+: straight into Music/Onion. Older Android asks where to put it.
+            PrimaryButton("Download",
                 { if (toMusic) { askNotifications(); vm.exportMix(id, format, publish = true) } else saveLauncher.launch("$safeName.$format") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
-            if (toMusic) SubtleButton("Save mix to another folder…", { saveLauncher.launch("$safeName.$format") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
-            SubtleButton("Share rendered mix", { askNotifications(); vm.exportMix(id, format) }, Modifier.fillMaxWidth(), icon = Icons.Default.IosShare)
-            SubtleButton(if (toMusic) "Save stems to Downloads (zip, one file per track)" else "Save stems (zip, one file per track)",
-                { if (toMusic) { askNotifications(); vm.exportStems(id, format, publish = true) } else stemsSaveLauncher.launch("$safeName-stems.zip") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
-            if (toMusic) SubtleButton("Save stems to another folder…", { stemsSaveLauncher.launch("$safeName-stems.zip") }, Modifier.fillMaxWidth(), icon = Icons.Default.Download)
-            SubtleButton("Share stems", { askNotifications(); vm.exportStems(id, format) }, Modifier.fillMaxWidth(), icon = Icons.Default.IosShare)
-            SubtleButton("Export editable project (.onion)", { vm.exportOnion(id) }, Modifier.fillMaxWidth(), icon = Icons.Default.Archive)
+            // Save: renders the song and puts it under Finished in the library.
+            SubtleButton("Save", { askNotifications(); vm.saveToFinished(id, format) }, Modifier.fillMaxWidth(), icon = Icons.Default.Save)
             if (p.premiumUsed && ui.proPlan == null) PrimaryButton("Unlock Pro to export", onPro, Modifier.fillMaxWidth(), icon = Icons.Default.WorkspacePremium)
             else SubtleButton("Onion Pro", onPro, Modifier.fillMaxWidth(), icon = Icons.Default.WorkspacePremium)
         }

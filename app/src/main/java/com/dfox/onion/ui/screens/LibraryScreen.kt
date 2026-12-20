@@ -31,6 +31,8 @@ import java.util.Date
 fun LibraryScreen(vm: OnionViewModel, onOpen: (String) -> Unit, onMenu: () -> Unit, onSettingsOf: (String) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(0) }
+    val showFinished by vm.showFinished.collectAsStateWithLifecycle()
+    LaunchedEffect(showFinished) { if (showFinished) { tab = 1; vm.consumeShowFinished() } }   // a Save just finished: show it under Finished
     var actionsFor by remember { mutableStateOf<Project?>(null) }
     var renaming by remember { mutableStateOf<Project?>(null) }
     var deleting by remember { mutableStateOf<Project?>(null) }

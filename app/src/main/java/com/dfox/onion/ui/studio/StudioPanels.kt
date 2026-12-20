@@ -1,5 +1,6 @@
 package com.dfox.onion.ui.studio
 
+import com.dfox.onion.data.VolumeScale
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dfox.onion.data.AutoTool
 import com.dfox.onion.data.FxDef
 import com.dfox.onion.data.fxAmountTapered
 import com.dfox.onion.data.sliderToValue
@@ -215,7 +217,7 @@ fun studioSliderColors(accent: Color = StudioPurple) = SliderDefaults.colors(
 fun MixerCard(
     tracks: List<Track>, selectedId: String?, monitorOn: Boolean, recording: Boolean, level: Float,
     onMonitor: () -> Unit, onSelect: (String) -> Unit, onBeginEdit: () -> Unit, onVolume: (String, Float) -> Unit,
-    onPan: (String, Float) -> Unit, onSolo: (String) -> Unit,
+    onSolo: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -260,28 +262,14 @@ fun MixerCard(
                         modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(99.dp))
                             .background(if (t.solo) StudioPurple else C.Surface3).clickable { onSolo(t.id) }.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
-                    Text("${(t.volume * 100).roundToInt()}%", color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(VolumeScale.label(t.volume), color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 Slider(
-                    value = t.volume,
-                    onValueChange = { v -> if (!began) { onBeginEdit(); began = true }; onVolume(t.id, v) },
+                    value = VolumeScale.linearToDb(t.volume),
+                    onValueChange = { v -> if (!began) { onBeginEdit(); began = true }; onVolume(t.id, VolumeScale.dbToLinear(v)) },
                     onValueChangeFinished = { began = false },
-                    valueRange = 0f..1.5f, colors = studioSliderColors(color), modifier = Modifier.height(30.dp),
+                    valueRange = VolumeScale.MIN_DB..VolumeScale.MAX_DB, colors = studioSliderColors(color), modifier = Modifier.height(30.dp),
                 )
-                var panBegan by remember(t.id) { mutableStateOf(false) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Pan", color = C.Text3, fontSize = 11.sp, modifier = Modifier.width(30.dp))
-                    Slider(
-                        value = t.pan,
-                        onValueChange = { v -> if (!panBegan) { onBeginEdit(); panBegan = true }; onPan(t.id, if (abs(v) < 0.04f) 0f else v) },   // snaps to centre
-                        onValueChangeFinished = { panBegan = false },
-                        valueRange = -1f..1f, colors = studioSliderColors(color), modifier = Modifier.weight(1f).height(26.dp),
-                    )
-                    Text(
-                        when { t.pan < -0.04f -> "L${(-t.pan * 100).roundToInt()}"; t.pan > 0.04f -> "R${(t.pan * 100).roundToInt()}"; else -> "C" },
-                        color = C.Text2, fontSize = 11.sp, modifier = Modifier.width(34.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                    )
-                }
             }
         }
     }
@@ -296,7 +284,7 @@ fun MixerCard(
 fun TimeShiftSheet(track: Track, onChange: (Int) -> Unit, onDone: () -> Unit) {
     val base = remember(track.id) { track.offsetMs }                    // where the clip started when the sheet opened
     var delta by remember(track.id) { mutableStateOf(0) }
-    fun set(d: Int) { delta = d; onChange(base + d) }
+    fun set(d: Int) { val dd = d.coerceAtLeast(-base.coerceAtLeast(0)); delta = dd; onChange(base + dd) }   // can't pull the clip before time 0
     ModalBottomSheet(onDismissRequest = onDone, containerColor = C.Surface2) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("TIME SHIFT", color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -356,6 +344,48 @@ fun StrengthSheet(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = C.AccentInk, contentColor = Color.White),
             ) { Text(confirmLabel, fontWeight = FontWeight.SemiBold) }
+        }
+    }
+}
+
+/**
+ * Strength card for one Auto tool, opened from its dock icon. The render tools apply the strength when [onApply] is tapped (a new take is
+ * rendered); Auto Fade follows the slider live through [onChange].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AutoStrengthSheet(
+    tool: AutoTool, trackName: String, strength: Int,
+    onChange: (Int) -> Unit, onBegin: () -> Unit, onApply: (Int) -> Unit, onRemove: () -> Unit, onMore: () -> Unit, onDismiss: () -> Unit,
+) {
+    var value by remember(tool.key) { mutableStateOf(strength) }
+    var dragging by remember(tool.key) { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(trackName.uppercase(), color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(if (tool.pro) "${tool.name} · PRO" else tool.name, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(tool.blurb, color = C.Text2, fontSize = 13.sp)
+            Row {
+                Text("Strength", color = C.Text2, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(if (value <= 0) "Off" else "$value%", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Slider(
+                value.toFloat(),
+                { v ->
+                    value = v.roundToInt()
+                    if (!tool.renders) { if (!dragging) { dragging = true; onBegin() }; onChange(value) }
+                },
+                valueRange = 0f..100f, colors = studioSliderColors(),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onRemove, Modifier.weight(1f).heightIn(min = 46.dp), border = BorderStroke(1.dp, C.BorderStrong)) { Text("Remove", color = C.Text) }
+                OutlinedButton(onMore, Modifier.weight(1f).heightIn(min = 46.dp), border = BorderStroke(1.dp, C.BorderStrong)) { Text("All effects", color = C.Text) }
+            }
+            androidx.compose.material3.Button(
+                onClick = { if (tool.renders && value != strength) onApply(value); onDismiss() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = C.AccentInk, contentColor = Color.White),
+            ) { Text(if (tool.renders && value != strength) "Apply ${tool.name}" else "Done", fontWeight = FontWeight.SemiBold) }
         }
     }
 }

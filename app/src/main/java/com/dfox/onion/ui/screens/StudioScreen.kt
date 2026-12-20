@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dfox.onion.OnionViewModel
+import com.dfox.onion.VoiceUi
+import com.dfox.onion.voiceUi
 import com.dfox.onion.data.*
 import com.dfox.onion.ui.components.*
 import com.dfox.onion.ui.studio.*
@@ -103,16 +105,15 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     val marks = mergeMarks.filter { mid -> p.tracks.any { it.id == mid } }
     var fadeTool by remember { mutableStateOf<ClipAnchor?>(null) }
     var shiftTrackId by remember { mutableStateOf<String?>(null) }
-    var denoiseFor by remember { mutableStateOf<String?>(null) }
     var deesserFor by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var fxSheetKey by remember { mutableStateOf<String?>(null) }
+    var autoSheetKey by remember { mutableStateOf<String?>(null) }
     var clipboardId by remember { mutableStateOf<String?>(null) }
     var trackMenu by remember { mutableStateOf<Track?>(null) }
     var renameTrack by remember { mutableStateOf<Track?>(null) }
     var removeTrack by remember { mutableStateOf<Track?>(null) }
     var showPolish by remember { mutableStateOf(false) }
     var showChoir by remember { mutableStateOf(false) }
-    var autoToolsOpen by remember { mutableStateOf(false) }
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
     val hScroll = rememberScrollState()
 
@@ -229,17 +230,6 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             if (meterOpen) MeterStrip(eng.inputLevel, eng.recording || ui.monitorOn, "${p.musicalKey} ${p.scale} · ${p.bpm} BPM")
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (marks.isNotEmpty() && !lyricsMode) {
-                    MergeBar(
-                        count = marks.size,
-                        onMerge = {
-                            if (marks.size == 2) vm.mergeClips(id, marks[0], marks[1])
-                            mergeMarks = emptyList()
-                        },
-                        onClear = { mergeMarks = emptyList() },
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
-                    )
-                }
                 if (lyricsMode) {
                     LyricsPanel(p.lyrics, key = p.id, onCommit = { vm.setLyrics(id, it) })
                 } else {
@@ -252,13 +242,24 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                         mergeMarks = marks.toSet(),
                     )
                 }
+                // Drawn after the timeline so it sits on top of it. The Merge button exists only while exactly two clips are marked.
+                if (marks.size == 2 && !lyricsMode) {
+                    MergeBar(
+                        onMerge = {
+                            vm.mergeClips(id, marks[0], marks[1])
+                            mergeMarks = emptyList()
+                        },
+                        onClear = { mergeMarks = emptyList() },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                    )
+                }
                 if (mixerOpen) {
                     MixerCard(
                         tracks = p.tracks.filter { it.audioFile != null }.distinctBy { it.lane }.let { l -> l.filter { it.kind != TrackKind.Beat } + l.filter { it.kind == TrackKind.Beat } },
                         selectedId = ui.selectedTrackId, monitorOn = ui.monitorOn, recording = eng.recording, level = eng.inputLevel,
                         onMonitor = { vm.toggleMonitor() }, onSelect = { vm.selectTrack(it) },
                         onBeginEdit = { vm.beginClipEditHistory(id) }, onVolume = { tid, v -> vm.setVolumeLive(id, tid, v) },
-                        onPan = { tid, v -> vm.setPanLive(id, tid, v) }, onSolo = { vm.toggleSolo(id, it) },
+                        onSolo = { vm.toggleSolo(id, it) },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                     )
                 }
@@ -277,22 +278,30 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                 ToolIcon(Icons.Default.Crop, if (cropMode) "Crop is on. Tap to turn off" else "Crop: trim the whole song with the two lines", bright = true, pressed = cropMode) {
                     if (cropMode) { cropMode = false; vm.ack("Crop off") }
                     else if (eng.playing || eng.recording) vm.notify("Stop playback before cropping")
-                    else { cropMode = true; clipMenu = null; vm.ack("Crop on: drag the two lines across the tracks. Drag a line back out to restore that part.") }
+                    else { cropMode = true; clipMenu = null; vm.ack("Crop on: drag the two lines, each one crops every track together. Drag a line back out to restore that part.") }
                 }
             }
 
             StudioDock(
                 // The FX page edits the selected track, or the first track when none is selected; the dock shows the same track's effects.
-                effects = (cur ?: p.tracks.firstOrNull()).let { t -> EFFECTS.filter { t?.effects?.get(it.key)?.enabled == true } },
+                effects = (p.tracks.firstOrNull { it.id == ui.armedTrackId } ?: cur ?: p.tracks.firstOrNull())?.let { t -> dockItemsFor(t, t.voiceUi()) } ?: emptyList(),
                 monitorOn = ui.monitorOn, recording = eng.recording, hasTracks = hasTracks,
-                onChip = { fxSheetKey = it },
+                onChip = { key -> if (key == null) onFx() else if (key.startsWith(AUTO_SHEET_PREFIX)) autoSheetKey = key.removePrefix(AUTO_SHEET_PREFIX) else fxSheetKey = key },
                 onAddFx = {
-                    if (p.tracks.isEmpty()) vm.notify("Record or import a track first")
-                    else { if (ui.selectedTrackId == null) vm.selectTrack(p.tracks.first().id); onFx() }
-                },
-                onFx = {
-                    if (p.tracks.isEmpty()) vm.notify("Record or import a track first")
-                    else { if (ui.selectedTrackId == null) vm.selectTrack(p.tracks.first().id); onFx() }
+                    // The plus always works. Effects live on the layer the next take lands on, so they shape the recording:
+                    // the armed layer first, else the selected one; with no vocal layer yet, an empty one is made and armed.
+                    val armed = p.tracks.firstOrNull { it.id == ui.armedTrackId && it.kind != TrackKind.Beat }
+                    val picked = ui.selectedTrackId?.let { sid -> p.tracks.firstOrNull { it.id == sid } }
+                    when {
+                        armed != null -> vm.selectTrack(armed.id)
+                        picked != null -> Unit
+                        p.tracks.none { it.kind != TrackKind.Beat } -> {
+                            val nid = vm.addTrack(id, "Vocal 1", TrackKind.Vocal)
+                            if (nid != null) { vm.arm(nid); vm.ack("Layer added · effects you add are used for your recording") }
+                        }
+                        else -> vm.selectTrack((p.tracks.firstOrNull { it.kind != TrackKind.Beat } ?: p.tracks.first()).id)
+                    }
+                    onFx()
                 },
                 onMonitor = { vm.toggleMonitor() },
                 onRecord = ::record,
@@ -313,12 +322,14 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                     if (abs(t.offsetMs) >= 10) add(MenuItemSpec("Snap to start", Icons.Default.SwapHoriz) { vm.setClipOffset(id, t.id, 0); clipMenu = null })
                     add(MenuItemSpec("Time Shift", Icons.Default.SwapHoriz) { vm.beginClipEditHistory(id); shiftTrackId = t.id; clipMenu = null })
                     add(MenuItemSpec("Fade", Icons.Default.TrendingUp) { fadeTool = ClipAnchor(t.id, rect); clipMenu = null })
+                    // The FX page for this clip (it also has the clip's own volume, apart from the layer's).
+                    add(MenuItemSpec("FX", Icons.Default.GraphicEq) { vm.selectTrack(t.id); clipMenu = null; onFx() })
                     if (windowMs(t) >= 1000) add(MenuItemSpec("Split at playhead", Icons.Default.CallSplit) { vm.splitTrack(id, t.id, (vm.engineState.value.positionSec * 1000f).toInt()); clipMenu = null })
                     add(MenuItemSpec("Copy", Icons.Default.ContentCopy) { clipboardId = t.id; vm.ack("Clip copied"); clipMenu = null })
                     add(MenuItemSpec("Paste at playhead", Icons.Default.ContentPaste) {
                         val src = p.tracks.firstOrNull { it.id == clipboardId }
                         if (src == null) vm.notify("Copy a clip first")
-                        else vm.pasteTrackAt(id, src.id, (vm.engineState.value.positionSec * 1000f).toInt())
+                        else vm.pasteTrackAt(id, src.id, (vm.engineState.value.positionSec * 1000f).toInt(), t.id)
                         clipMenu = null
                     })
                     if (!isBeat) {
@@ -331,8 +342,6 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                             deesserFor = t.id to start
                             clipMenu = null
                         })
-                        add(MenuItemSpec("Denoise Voice", Icons.Default.AutoFixHigh, pro = true) { denoiseFor = t.id; clipMenu = null })
-                        add(MenuItemSpec("Auto Key Corrector", Icons.Default.AutoFixHigh, pro = true) { vm.autoKeyCorrect(id, t.id); clipMenu = null })
                     }
                     add(MenuItemSpec("More…", Icons.Default.MoreHoriz) { trackMenu = t; clipMenu = null })
                     add(MenuItemSpec("Remove", Icons.Default.Delete, danger = true) { vm.removeClip(id, t.id); vm.ack("Clip removed"); clipMenu = null })
@@ -365,7 +374,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     // ---- sheets and dialogs ----
     voiceTrack()?.let { vt ->
         if (showPolish) PolishDialog(vm, id, vt) { showPolish = false }
-        if (showChoir) ChoirDialog(vm, id, vt) { showChoir = false }
+        if (showChoir) ChoirDialog(vm, id, vt, if (ui.planKnown) layerRoom(p.tracks, ui.proPlan != null) else null) { showChoir = false }
     }
     ui.vocalBusy?.let { msg ->
         AlertDialog(onDismissRequest = {}, containerColor = C.Surface2, title = { Text(msg, color = C.Text) },
@@ -376,27 +385,11 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             },
             confirmButton = { TextButton(onClick = { vm.cancelVocal() }) { Text("Cancel", color = C.Accent) } })
     }
-    if (autoToolsOpen) {
-        val target = voiceTrack()
-        ActionSheet("Automatic tools", listOf(
-            SheetAction("Auto Clean · PRO", Icons.Default.AutoFixHigh) { target?.let { vm.autoClean(id, it.id) } ?: vm.notify("Select a vocal take first") },
-            SheetAction("Denoise Voice · PRO", Icons.Default.GraphicEq) { target?.let { denoiseFor = it.id } ?: vm.notify("Select a vocal take first") },
-            SheetAction("Auto Key Corrector · PRO", Icons.Default.Tune) { target?.let { vm.autoKeyCorrect(id, it.id) } ?: vm.notify("Select a vocal take first") },
-            SheetAction("Phone Mic Fix · PRO", Icons.Default.Mic) { target?.let { vm.phoneMicFix(id, it.id) } ?: vm.notify("Select a vocal take first") },
-            SheetAction("Repair Take · PRO", Icons.Default.Build) { target?.let { vm.repairTake(id, it.id) } ?: vm.notify("Select a vocal take first") },
-            SheetAction("Auto Level", Icons.Default.Equalizer) { target?.let { vm.autoLevel(id, it.id) } ?: vm.notify("Select a vocal take first") },
-        )) { autoToolsOpen = false }
-    }
     trackMenu?.let { t ->
         ActionSheet(t.name, listOf(
             SheetAction("Effects", Icons.Default.GraphicEq) { vm.selectTrack(t.id); onFx() },
             SheetAction("Polish voice", Icons.Default.AutoFixHigh) { vm.selectTrack(t.id); if (t.kind == TrackKind.Beat) vm.notify("Select a vocal take first") else showPolish = true },
             SheetAction("Choir / harmonies", Icons.Default.Layers) { vm.selectTrack(t.id); if (t.kind == TrackKind.Beat) vm.notify("Select a vocal take first") else showChoir = true },
-            SheetAction("Automatic tools", Icons.Default.AutoFixHigh) { vm.selectTrack(t.id); autoToolsOpen = true },
-            SheetAction("Auto Fade", Icons.Default.AutoFixHigh) {
-                val ms = windowMs(t).coerceAtLeast(1)
-                vm.beginClipEditHistory(id); vm.setClipFadesLive(id, t.id, minOf(180, ms / 4), minOf(260, ms / 4))
-            },
             SheetAction("Rename", Icons.Default.Edit) { renameTrack = t },
             SheetAction("Duplicate", Icons.Default.ContentCopy) { vm.duplicateTrack(id, t.id) },
             SheetAction("Move track up", Icons.Default.KeyboardArrowUp) { vm.moveTrack(id, t.id, -1) },
@@ -421,14 +414,21 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             onDismiss = { deesserFor = null },
         )
     }
-    denoiseFor?.let { tid ->
-        StrengthSheet(
-            title = "Denoise Voice · PRO",
-            subtitle = "Removes hiss and room noise from this take. Higher strength removes more, but can thin the voice. The original is kept, so you can undo.",
-            initial = 70, live = false, confirmLabel = "Apply denoise",
-            onChange = {}, onConfirm = { v -> vm.denoiseVoice(id, tid, v / 100f) },
-            onDismiss = { denoiseFor = null },
-        )
+    autoSheetKey?.let { key ->
+        val t = cur ?: p.tracks.firstOrNull()
+        val tool = autoTool(key)
+        val now = t?.let { autoStrengthOf(it, key) }
+        if (t != null && tool != null && now != null) {
+            AutoStrengthSheet(
+                tool = tool, trackName = t.name, strength = now,
+                onChange = { vm.setAutoFade(id, t.id, it, history = false) },
+                onBegin = { vm.beginClipEditHistory(id) },
+                onApply = { vm.applyAuto(id, t.id, key, it) },
+                onRemove = { vm.removeAuto(id, t.id, key); autoSheetKey = null },
+                onMore = { autoSheetKey = null; onFx() },
+                onDismiss = { autoSheetKey = null },
+            )
+        }
     }
     fxSheetKey?.let { key ->
         val t = cur
@@ -548,11 +548,53 @@ private fun fxIcon(key: String): ImageVector = when (key) {
     else -> Icons.Default.AutoAwesome
 }
 
+/** Dock items whose [DockItem.sheetKey] starts with this open an Auto tool's strength sheet instead of an effect's. */
+private const val AUTO_SHEET_PREFIX = "auto:"
+
+private fun autoIcon(key: String): ImageVector = when (key) {
+    "autoClean" -> Icons.Default.AutoFixHigh
+    "denoise" -> Icons.Default.GraphicEq
+    "autoKey" -> Icons.Default.Tune
+    "phoneMic" -> Icons.Default.Mic
+    "repair" -> Icons.Default.Build
+    "autoLevel" -> Icons.Default.Equalizer
+    "autoFade" -> Icons.Default.TrendingUp
+    else -> Icons.Default.AutoAwesome
+}
+
+/** One icon in the dock: a card, a voice setting or a single effect that is on for the track. [sheetKey] is the effect its strength sheet edits (null = open the FX page). */
+private class DockItem(val label: String, val sheetKey: String?, val icon: ImageVector)
+
+private val DOCK_CARDS: List<PhoneProCard> =
+    FX_SECTIONS.flatMap { it.chips }.mapNotNull { (it.act as? FxAct.Card)?.card }
+
+/** What the dock shows for a track: the cards that are on (by their own names), the voice chips, then any other effect that is on (by its preset name). */
+private fun dockItemsFor(t: Track, voice: VoiceUi?): List<DockItem> {
+    val out = ArrayList<DockItem>()
+    val claimed = HashSet<String>()
+    for (c in DOCK_CARDS) {
+        if (!chainStillActive(t, c)) continue
+        if (c.levels.isNotEmpty() && c.levels.keys.all { it in claimed }) continue
+        if (c.levels.any { (k, v) -> t.effects[k]?.amount != v }) continue          // edited since: the effects show on their own
+        claimed += c.levels.keys
+        out += DockItem(c.name, c.levels.keys.firstOrNull(), c.levels.keys.firstOrNull()?.let(::fxIcon) ?: Icons.Default.Layers)
+    }
+    voice?.tuneLabel?.let { out += DockItem(it, null, fxIcon("pitch")) }
+    voice?.shiftLabel?.let { out += DockItem(it, null, fxIcon("pitch")) }
+    // The FX page's Auto tools that are on for this take; each opens its own strength sheet.
+    for (tool in AUTO_TOOLS) if (autoStrengthOf(t, tool.key) != null) out += DockItem(tool.name, AUTO_SHEET_PREFIX + tool.key, autoIcon(tool.key))
+    for (d in EFFECTS) {
+        val st = t.effects[d.key]
+        if (st?.enabled == true && d.key !in claimed) out += DockItem(if (d.key == "autopan" && st.preset?.startsWith(AUTOPAN_PREFIX) == true) "Panning" else st.preset ?: d.name, d.key, fxIcon(d.key))
+    }
+    return out
+}
+
 /** The rounded dock: FX, Monitor, the big record button and the next step, with this track's effect icons underneath. */
 @Composable
 private fun StudioDock(
-    effects: List<FxDef>, monitorOn: Boolean, recording: Boolean, hasTracks: Boolean,
-    onChip: (String) -> Unit, onAddFx: () -> Unit, onFx: () -> Unit, onMonitor: () -> Unit,
+    effects: List<DockItem>, monitorOn: Boolean, recording: Boolean, hasTracks: Boolean,
+    onChip: (String?) -> Unit, onAddFx: () -> Unit, onMonitor: () -> Unit,
     onRecord: () -> Unit, onNext: () -> Unit, onAddBeat: () -> Unit,
 ) {
     val shape = RoundedCornerShape(30.dp)
@@ -563,7 +605,6 @@ private fun StudioDock(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            DockButton(Icons.Default.GraphicEq, "FX", false, onFx)
             DockButton(Icons.Default.Headphones, "Monitor", monitorOn, onMonitor)
             Box(
                 Modifier.size(72.dp).border(3.dp, Color.White, CircleShape).clip(CircleShape).clickable(onClick = onRecord).padding(6.dp),
@@ -594,18 +635,18 @@ private fun StudioDock(
                 Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF151518)).border(1.dp, Color(0xFF2B2B31), RoundedCornerShape(12.dp)).clickable(onClick = onAddFx),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Default.Add, "Add effect", tint = Color(0xFFDDDDE2), modifier = Modifier.size(20.dp)) }
-                Text("Add effects, then turn on Monitor to hear them", color = C.Text2, fontSize = 12.sp, maxLines = 1)
+                Text("Turn on Monitor to hear your effects. They are used for your recording", color = C.Text2, fontSize = 12.sp, maxLines = 1)
             }
             effects.forEach { d ->
                 Column(
-                    Modifier.width(64.dp).clip(RoundedCornerShape(10.dp)).clickable { onChip(d.key) }.padding(vertical = 2.dp),
+                    Modifier.width(64.dp).clip(RoundedCornerShape(10.dp)).clickable { onChip(d.sheetKey) }.padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
                         Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF2A1830)).border(1.dp, ModeActiveFg.copy(alpha = .6f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
-                    ) { Icon(fxIcon(d.key), d.name, tint = ModeActiveFg, modifier = Modifier.size(22.dp)) }
-                    Text(d.name, color = C.Text2, fontSize = 10.sp, lineHeight = 11.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center, overflow = TextOverflow.Ellipsis)
+                    ) { Icon(d.icon, d.label, tint = ModeActiveFg, modifier = Modifier.size(22.dp)) }
+                    Text(d.label, color = C.Text2, fontSize = 10.sp, lineHeight = 11.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (effects.isNotEmpty()) {
@@ -636,10 +677,9 @@ private fun DockButton(icon: ImageVector, label: String, active: Boolean, onClic
     }
 }
 
-/** Shows how many clips are marked for merging. Merge is active only with exactly two. */
+/** Appears only when exactly two clips are marked for merging: Merge joins them, Clear drops the marks. */
 @Composable
-private fun MergeBar(count: Int, onMerge: () -> Unit, onClear: () -> Unit, modifier: Modifier = Modifier) {
-    val ready = count == 2
+private fun MergeBar(onMerge: () -> Unit, onClear: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier
             .clip(RoundedCornerShape(14.dp))
@@ -647,18 +687,15 @@ private fun MergeBar(count: Int, onMerge: () -> Unit, onClear: () -> Unit, modif
             .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            if (ready) "2 clips selected" else "$count of 2 · long press another clip",
-            color = Color(0xFFDDDDE2), fontSize = 12.sp,
-        )
+        Text("2 clips selected", color = Color(0xFFDDDDE2), fontSize = 12.sp)
         Spacer(Modifier.width(10.dp))
         Box(
             Modifier.clip(RoundedCornerShape(10.dp))
-                .background(if (ready) Color(0xFFFFC857) else Color(0xFF3A3A42))
-                .clickable(enabled = ready, onClick = onMerge)
+                .background(Color(0xFFFFC857))
+                .clickable(onClick = onMerge)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            Text("Merge", color = if (ready) Color.Black else Color(0xFF7C7C86), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("Merge", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(4.dp))
         Box(Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClear).padding(horizontal = 10.dp, vertical = 6.dp)) {
