@@ -12,6 +12,8 @@ data class EngineState(
     val engineName: String = "",
     /** The microphone stream dropped mid-take (unplug, call). The take is already finalised natively; call stopRecording() to collect it. */
     val inputLost: Boolean = false,
+    /** The microphone is open only for live monitoring (no take running). */
+    val monitoring: Boolean = false,
 )
 
 data class RecordedTake(val file: String?, val durationSec: Float)
@@ -32,6 +34,11 @@ interface AudioEngine {
     /** Returns false if the input device couldn't be opened. */
     fun startRecording(outputDir: java.io.File, monitor: Boolean): Boolean
     fun setMonitor(on: Boolean)
+    /** Opens the mic for live monitoring without recording, so effects can be heard before a take. Blocking: call off the main thread. False if it couldn't open. */
+    fun startMonitor(): Boolean = false
+    fun stopMonitor() {}
+    /** The effects of the layer the next take goes to, heard live through the monitor. */
+    fun setMonitorEffects(effects: Map<String, com.dfox.onion.data.EffectState>) {}
     fun setMetronome(on: Boolean, bpm: Int)
     /** Stops capture and returns the take that was written. */
     fun stopRecording(): RecordedTake

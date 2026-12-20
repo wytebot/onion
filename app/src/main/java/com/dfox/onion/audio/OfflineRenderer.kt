@@ -52,7 +52,7 @@ object OfflineRenderer {
             for (t in project.tracks) {
                 val source = t.audioFile ?: continue
                 val file = OboeAudioEngine.ensureBaked(project, t, source)   // waits for the bake: never render unbaked audio
-                if (file == null || !NativeBridge.nOfflineSetTrack(s.handle, t.id, file, t.volume, t.pan, t.muted, t.solo, t.offsetMs)) {
+                if (file == null || !NativeBridge.nOfflineSetTrack(s.handle, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)) {
                     s.close(); return null
                 }
                 NativeBridge.nOfflineSetAutoLevel(s.handle, t.id, AutoLevel.targetDb(t.kind))   // same lift as live playback, so the export sounds like the preview
@@ -61,7 +61,7 @@ object OfflineRenderer {
                 for (def in EFFECTS) {
                     if (def.key == "pitch") continue          // baked into the audio file, see ensureBaked
                     val st = t.effects[def.key] ?: continue
-                    val fx = OboeAudioEngine.fxArgs(st)
+                    val fx = OboeAudioEngine.fxArgs(st, def.key)
                     NativeBridge.nOfflineSetFx(s.handle, t.id, def.key, fx.enabled, fx.amount, fx.mix, fx.preset)
                 }
             }

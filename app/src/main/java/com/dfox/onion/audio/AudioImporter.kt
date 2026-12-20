@@ -38,7 +38,8 @@ object AudioImporter {
             }
             require(idx >= 0 && fmt != null) { "No audio track" }
             ex.selectTrack(idx)
-            val c = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: error("The file has no audio format")
+            val c = MediaCodec.createDecoderByType(mime)
             codec = c
             c.configure(fmt, null, null, 0)
             c.start()
@@ -58,7 +59,7 @@ object AudioImporter {
                     if (!inDone) {
                         val i = c.dequeueInputBuffer(10_000)
                         if (i >= 0) {
-                            val buf = c.getInputBuffer(i)!!
+                            val buf = c.getInputBuffer(i) ?: error("Decoder has no input buffer")
                             val n = ex.readSampleData(buf, 0)
                             if (n < 0) { c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
                             else { c.queueInputBuffer(i, 0, n, ex.sampleTime, 0); ex.advance() }
@@ -68,7 +69,7 @@ object AudioImporter {
                     when {
                         o >= 0 -> {
                             stalls = 0
-                            val buf = c.getOutputBuffer(o)!!
+                            val buf = c.getOutputBuffer(o) ?: error("Decoder has no output buffer")
                             if (info.size > 0) {
                                 buf.position(info.offset); buf.limit(info.offset + info.size)
                                 val outCh = minOf(inCh, 2)

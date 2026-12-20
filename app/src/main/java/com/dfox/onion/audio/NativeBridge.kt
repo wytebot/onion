@@ -30,6 +30,12 @@ object NativeBridge {
     external fun nIsRunning(h: Long): Boolean
     external fun nSetMetronome(h: Long, on: Boolean, bpm: Int)
     external fun nSetMonitor(h: Long, on: Boolean)
+    /** Opens the microphone only to feed the headphones (no take). Blocking: call off the main thread. */
+    external fun nStartMonitor(h: Long): Boolean
+    external fun nStopMonitor(h: Long)
+    external fun nMonitorActive(h: Long): Boolean
+    /** Settings for one effect of the live monitor chain (same shaping as nSetFx). */
+    external fun nSetMonitorFx(h: Long, key: String, enabled: Boolean, amount: Float, mix: Float, preset: String)
     /** Milliseconds to trim from the head of each take; negative = automatic estimate. */
     external fun nSetLatencyMs(h: Long, ms: Float)
     external fun nSetRouteLatencyMs(h: Long, ms: Float)

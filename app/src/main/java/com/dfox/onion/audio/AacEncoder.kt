@@ -30,7 +30,8 @@ object AacEncoder {
                     it.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); it.start()
                 }
                 muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                val c = codec!!
+                val mx = muxer ?: error("Muxer was not created")
+                val c = codec ?: error("Encoder was not created")
                 val info = MediaCodec.BufferInfo()
                 val buf = ByteArray(8192)
                 val frameBytes = 2 * ch
@@ -41,7 +42,7 @@ object AacEncoder {
                     if (!inputDone) {
                         val i = c.dequeueInputBuffer(10_000)
                         if (i >= 0) {
-                            val ib = c.getInputBuffer(i)!!
+                            val ib = c.getInputBuffer(i) ?: error("Encoder has no input buffer")
                             ib.clear()
                             var n = raf.read(buf, 0, minOf(buf.size, ib.capacity()))
                             n -= n % frameBytes
@@ -52,11 +53,11 @@ object AacEncoder {
                     }
                     val o = c.dequeueOutputBuffer(info, 10_000)
                     if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        track = muxer!!.addTrack(c.outputFormat); muxer!!.start(); muxStarted = true
+                        track = mx.addTrack(c.outputFormat); mx.start(); muxStarted = true
                     } else if (o >= 0) {
-                        val ob = c.getOutputBuffer(o)!!
+                        val ob = c.getOutputBuffer(o) ?: error("Encoder has no output buffer")
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                        if (info.size > 0 && muxStarted) { ob.position(info.offset); ob.limit(info.offset + info.size); muxer!!.writeSampleData(track, ob, info) }
+                        if (info.size > 0 && muxStarted) { ob.position(info.offset); ob.limit(info.offset + info.size); mx.writeSampleData(track, ob, info) }
                         c.releaseOutputBuffer(o, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                     }

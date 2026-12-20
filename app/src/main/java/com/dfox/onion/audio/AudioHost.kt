@@ -57,7 +57,7 @@ object AudioHost {
         ProcessLifecycleOwner.get().lifecycle.addObserver(LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> scope.launch { ensureOutput() }
-                Lifecycle.Event.ON_STOP -> scope.launch { suspendOutputIfIdle() }
+                Lifecycle.Event.ON_STOP -> scope.launch { engine.stopMonitor(); suspendOutputIfIdle() }   // the mic is never left open in the background
                 else -> Unit
             }
         })

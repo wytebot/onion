@@ -21,7 +21,7 @@ fun renderKey(p: Project): String {
         val file = t.audioFile?.let { File(it) }
         sb.append(t.id).append('|').append(t.audioFile).append('|')
             .append(file?.length() ?: 0L).append(':').append(file?.lastModified() ?: 0L).append('|')
-            .append(t.volume).append('|').append(t.pan).append('|').append(t.muted).append('|').append(t.solo).append('|')
+            .append(t.volume).append('|').append(t.clipVolume).append('|').append(t.pan).append('|').append(t.muted).append('|').append(t.solo).append('|')
             .append(t.offsetMs).append('|').append(t.trimStartMs).append('|').append(t.trimEndMs).append('|')
             .append(t.fadeInMs).append('|').append(t.fadeOutMs).append('|')
             .append(t.automationEnabled).append('|').append(t.automationStartVolume).append('|').append(t.automationEndVolume).append('|')

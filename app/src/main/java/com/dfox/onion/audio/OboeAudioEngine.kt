@@ -39,7 +39,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         val autoOn: Boolean, val autoStart: Float, val autoEnd: Float,
     )
     private data class FxSig(val enabled: Boolean, val amount: Float, val mix: Float, val preset: String)
-    private fun paramSig(t: com.dfox.onion.data.Track) = ParamSig(t.volume, t.pan, t.muted, t.solo, t.offsetMs, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs,
+    private fun paramSig(t: com.dfox.onion.data.Track) = ParamSig(t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs,
         t.automationEnabled, t.automationStartVolume, t.automationEndVolume)
     /** trackId -> last values sent to the native track (main thread only). */
     private val paramSent = HashMap<String, ParamSig>()
@@ -47,6 +47,8 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
     private val paramPending = ConcurrentHashMap<String, ParamSig>()
     private val paramFlushQueued = AtomicBoolean(false)
     private var poller: Job? = null
+    /** effect key -> last settings sent to the live monitor chain. */
+    private val monFxSent = HashMap<String, FxSig>()
     @Volatile private var playQueued = false
     @Volatile private var transportGeneration = 0
     /** trackId -> derived file currently being rendered (pitch / voice effects bake the audio offline). */
@@ -62,14 +64,26 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         /** Native parameters for one effect. Live and offline renders both use this, so they shape values the same way. */
         class FxArgs(val enabled: Boolean, val amount: Float, val mix: Float, val preset: String)
 
-        fun fxArgs(st: EffectState?): FxArgs {
+        /**
+         * Strength curve of the strength-type effects: a small control value already gives a heavy effect (20 -> 56, 50 -> 78 of the DSP range).
+         * It reaches 100 only at the top of the slider, so every step from about 80 to 100 still changes the sound (the old curve hit 100 at 78).
+         */
+        fun strengthCurve(raw: Int): Float = (100.0 * Math.pow(raw.coerceIn(0, 100) / 100.0, .36)).toFloat()
+
+        /**
+         * [key] says which effect: effects whose Amount is a pitch, frequency or rate (ring mods, sweeps, voice characters, wah, high-pass) keep the
+         * gentler curve, because pushing those would change the pitch or the sweep, not the strength.
+         * This one function feeds both live playback and exports, so recorded voices and live playback get the same heavy effects.
+         */
+        fun fxArgs(st: EffectState?, key: String? = null): FxArgs {
             val enabled = st?.enabled == true
             // Phone-first voicing: a given control value is more assertive than the web studio.
             // Keep the stored/UI value untouched; shape only the native DSP parameter to avoid slider feedback jumps.
-            val rawAmount = (st?.amount ?: 50).coerceIn(0, 100) / 100.0
-            val amount = (100.0 * Math.pow(rawAmount, .82) * 1.08).coerceIn(0.0, 100.0).toFloat()
+            val raw = (st?.amount ?: 50).coerceIn(0, 100)
+            val strength = key == null || com.dfox.onion.data.fxAmountTapered(key)
+            val amount = if (strength) strengthCurve(raw) else (100.0 * Math.pow(raw / 100.0, .71)).toFloat()
             val rawMix = st?.mix
-            val mix = if (rawMix == null) -1f else (100.0 * Math.sqrt(rawMix.coerceIn(0, 100) / 100.0) * 1.08).coerceIn(0.0, 100.0).toFloat()
+            val mix = if (rawMix == null) -1f else (100.0 * Math.pow(rawMix.coerceIn(0, 100) / 100.0, .29)).toFloat()
             return FxArgs(enabled, amount, mix, st?.preset ?: "")
         }
 
@@ -189,7 +203,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 fxSeen.remove(t.id)
                 fxSent.keys.removeAll { it.startsWith("${t.id}|") }
                 scope.launch(loader) {
-                    val ok = NativeBridge.nSetTrack(h, t.id, file, t.volume, t.pan, t.muted, t.solo, t.offsetMs)
+                    val ok = NativeBridge.nSetTrack(h, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)
                     if (ok) { NativeBridge.nSetAutoLevel(h, t.id, AutoLevel.targetDb(t.kind)); NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
                     if (!ok) Log.e(TAG, "failed to load ${t.name} from $file")
                 }
@@ -258,6 +272,34 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
 
     override fun setMonitor(on: Boolean) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitor(it, on) } }
 
+    override fun startMonitor(): Boolean {
+        val h = handle.takeIf { it != 0L } ?: return false
+        if (!NativeBridge.nStartMonitor(h)) return false
+        _state.update { it.copy(monitoring = true) }
+        startPoller()
+        return true
+    }
+
+    override fun stopMonitor() {
+        val h = handle.takeIf { it != 0L } ?: return
+        NativeBridge.nStopMonitor(h)
+        _state.update { it.copy(monitoring = false, inputLevel = if (it.recording) it.inputLevel else 0f) }
+    }
+
+    /** Pushes only the monitor effects that changed. Keys that vanished are switched off. Same shaping as a track's effects, so what is heard is what is recorded. */
+    override fun setMonitorEffects(effects: Map<String, EffectState>) {
+        val h = handle.takeIf { it != 0L } ?: return
+        for (def in com.dfox.onion.data.EFFECTS) {
+            val key = def.key
+            if (key == "pitch") continue                       // baked offline after the take, not live
+            val fx = fxArgs(effects[key], key)
+            val sig = FxSig(fx.enabled, fx.amount, fx.mix, fx.preset)
+            if (monFxSent[key] == sig || (effects[key] == null && monFxSent[key] == null)) continue
+            monFxSent[key] = sig
+            NativeBridge.nSetMonitorFx(h, key, fx.enabled, fx.amount, fx.mix, fx.preset)
+        }
+    }
+
     override fun setMetronome(on: Boolean, bpm: Int) {
         metronomeOn = on; this.bpm = bpm
         handle.takeIf { it != 0L }?.let { NativeBridge.nSetMetronome(it, on, bpm) }
@@ -268,7 +310,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         val f = File(outputDir, "take-${System.currentTimeMillis()}.wav")
         if (!NativeBridge.nStartRecord(h, f.absolutePath, monitor)) { f.delete(); return false }
         recFile = f
-        _state.update { it.copy(recording = true, playing = false, positionSec = 0f, inputLost = false) }
+        _state.update { it.copy(recording = true, monitoring = false, playing = false, positionSec = 0f, inputLost = false) }
         startPoller()
         return true
     }
@@ -293,13 +335,14 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 val pos = NativeBridge.nPosition(h)
                 val level = NativeBridge.nInputLevel(h)
                 val lost = _state.value.recording && NativeBridge.nInputLost(h)
+                val mon = _state.value.monitoring && NativeBridge.nMonitorActive(h)   // false once the mic dropped or a take took over
                 val reachedEnd = !running && _state.value.playing && !_state.value.recording
                 _state.update { s ->
-                    if (reachedEnd) s.copy(playing = false, positionSec = 0f, inputLevel = 0f)
-                    else s.copy(positionSec = pos, inputLevel = if (s.recording) meterUnit(level) else 0f, inputLost = s.recording && (s.inputLost || lost))
+                    if (reachedEnd) s.copy(playing = false, positionSec = 0f, inputLevel = if (mon) meterUnit(level) else 0f, monitoring = mon)
+                    else s.copy(positionSec = pos, inputLevel = if (s.recording || mon) meterUnit(level) else 0f, inputLost = s.recording && (s.inputLost || lost), monitoring = mon)
                 }
                 if (reachedEnd) scope.launch(loader) { if (handle == h) NativeBridge.nPause(h) }
-                if (!running && !_state.value.recording) break
+                if (!running && !_state.value.recording && !_state.value.monitoring) break
             }
         }
     }
@@ -314,7 +357,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
             if (key == "pitch") continue                       // baked offline, see resolveAudio
             val st = t.effects[key]
             if (seen != null && st == seen[key]) continue      // this effect didn't change since the last full push
-            val fx = fxArgs(st)
+            val fx = fxArgs(st, key)
             val sig = FxSig(fx.enabled, fx.amount, fx.mix, fx.preset)
             val k = "${t.id}|$key"
             if (fxSent[k] == sig || (st == null && fxSent[k] == null)) continue
