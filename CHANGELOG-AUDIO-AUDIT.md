@@ -36,7 +36,7 @@ Date: 2026-12-19
 
 ## Backward compatibility
 
-No project, preset, genre-card, or `.dfox` stored schema was changed. No migration is required for these edits.
+No project, preset, genre-card, or `.onion` stored schema was changed. No migration is required for these edits.
 
 ## FX configuration made real-time safe (A-07)
 - `fx.cpp`: removed the mutex, `std::map`, `std::string` and `std::vector` from the audio path (see AUDIO-AUDIT-FINDINGS A-07).
@@ -78,3 +78,8 @@ Verification: bracket and string-template balance of every edited Kotlin file; n
 ## Spectral denoise and vocal repair robustness (audit item 7)
 
 See `VOCAL-REPAIR-ITEM7.md`. Continuous takes with no silent gap no longer have their quiet speech used as the noise profile (steady-voice SNR vs clean 0.6 dB -> 24.3 dB, level -23.6 dB -> -0.25 dB); stereo denoise uses one shared gain; breath reduction leaves soft s/f/t alone; Repair Take (op 12) and Auto Clean + tune (op 13) run entirely in float. `denoise_robust_test` added to `run_host_tests.sh`; the full host suite passes. Auto Clean's tune step was a silent no-op (strength passed as 0.88 on a 0..100 scale) and now tunes at 88.
+
+
+## Loud vocals/beats and unique effects
+
+See `LOUDNESS-AND-UNIQUE-FX.md`: per-track auto level (vocal -14, beat -15 dBFS RMS, lift only), and every effect/preset now measurably different (`fx_unique_test`, `loudness_test` in `run_host_tests.sh`).

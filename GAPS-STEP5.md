@@ -9,7 +9,7 @@
   - Finished jobs: **Remove** (removes the record only).
 - **Preview progress:** a progress bar shows while the preview renders.
 - **Audio focus for preview:** a phone call or another app that takes audio focus stops the preview, and the button returns to "Preview mix".
-- **Storage cleanup:** export files that no job or project refers to, and that are older than one hour, are deleted. Project archives (.dfox) are never touched.
+- **Storage cleanup:** export files that no job or project refers to, and that are older than one hour, are deleted. Project archives (.onion) are never touched.
 - **Battery:** when the app stops and nothing is playing, recording or exporting, the native audio output is released. It returns on the next start, or just before the next render.
 
 ## Design notes
