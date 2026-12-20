@@ -3,6 +3,7 @@ package com.dfox.onion.audio
 import android.util.Log
 import com.dfox.onion.data.EffectState
 import com.dfox.onion.data.Project
+import com.dfox.onion.data.effectiveVolume
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
