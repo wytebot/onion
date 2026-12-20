@@ -13,7 +13,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.sign
-import kotlin.math.sqrt
 
 /**
  * Real engine: C++ Oboe output (mixing) + input (recording) behind the same [AudioEngine] interface the stub used.
@@ -141,6 +140,12 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
             return if (bake(src, dst, steps)) dst.absolutePath else null
         }
 
+        /** Linear peak (0..1) to a meter position on a -60 dB .. 0 dB scale. */
+        fun meterUnit(linear: Float): Float {
+            val db = 20.0 * Math.log10(linear.toDouble().coerceAtLeast(1e-4))
+            return ((db + 60.0) / 60.0).toFloat().coerceIn(0f, 1f)
+        }
+
         fun create(): OboeAudioEngine? = try {
             val h = NativeBridge.nCreate()
             if (h == 0L) null else OboeAudioEngine(h)
@@ -185,7 +190,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 fxSent.keys.removeAll { it.startsWith("${t.id}|") }
                 scope.launch(loader) {
                     val ok = NativeBridge.nSetTrack(h, t.id, file, t.volume, t.pan, t.muted, t.solo, t.offsetMs)
-                    if (ok) { NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
+                    if (ok) { NativeBridge.nSetAutoLevel(h, t.id, AutoLevel.targetDb(t.kind)); NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
                     if (!ok) Log.e(TAG, "failed to load ${t.name} from $file")
                 }
             }
@@ -291,7 +296,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 val reachedEnd = !running && _state.value.playing && !_state.value.recording
                 _state.update { s ->
                     if (reachedEnd) s.copy(playing = false, positionSec = 0f, inputLevel = 0f)
-                    else s.copy(positionSec = pos, inputLevel = if (s.recording) sqrt(level).coerceIn(0f, 1f) else 0f, inputLost = s.recording && (s.inputLost || lost))
+                    else s.copy(positionSec = pos, inputLevel = if (s.recording) meterUnit(level) else 0f, inputLost = s.recording && (s.inputLost || lost))
                 }
                 if (reachedEnd) scope.launch(loader) { if (handle == h) NativeBridge.nPause(h) }
                 if (!running && !_state.value.recording) break

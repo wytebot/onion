@@ -124,7 +124,7 @@ val HELP_TOPICS: List<Pair<String, String>> = listOf(
     "Vocal polish" to "Analyses the selected vocal take and applies a gentle starting chain for EQ, dynamics, gating and room. You can adjust or bypass every stage afterwards.",
     "Choir studio" to "Turn the selected vocal take into a double, triple or bigger stack. Every harmony voice becomes its own track, timed exactly with the original, so you can mix and edit each one.",
     "Exporting a mix" to "Render the full session, respecting mute and solo, to an audio file on your device.",
-    "Project archives" to "Package every original audio track and the project settings into a portable .dfox archive you can re-import later.",
+    "Project archives" to "Package every original audio track and the project settings into a portable .onion archive you can re-import later.",
     "Presets" to "Apply a genre starting point to the selected track. You can still adjust every effect afterwards.",
     "Input monitoring" to "Hear your microphone through your headphones while you record. Use wired or USB headphones: it avoids feedback, and Bluetooth is too slow to monitor live.",
 )
@@ -132,7 +132,7 @@ val HELP_TOPICS: List<Pair<String, String>> = listOf(
 val LEGAL_DOCS: List<Pair<String, String>> = listOf(
     "Privacy Policy" to "privacy.html",
     "Terms of Service" to "terms.html",
-    "Subscriptions, Payments & Refunds" to "subscriptions.html",
+    "Plans, Payments & Refunds" to "subscriptions.html",
     "Permissions & Data Safety" to "permissions.html",
     "Copyright & Content Policy" to "copyright.html",
     "Data & Account Deletion" to "delete-account.html",

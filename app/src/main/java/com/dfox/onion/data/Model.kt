@@ -34,7 +34,15 @@ data class Track(
     val automationEndVolume: Float = 1f,
     /** Pro features this track currently depends on; see PremiumManifest.kt. Copied with the track on duplicate/split. */
     val premiumUses: List<PremiumUse> = emptyList(),
+    /**
+     * Clips that sit in the same lane share this id (a split puts both halves in one lane). Null = the clip has its own lane.
+     * Lane-level settings (volume, pan, mute, solo, effects, automation) are kept equal across the lane's clips.
+     */
+    val laneId: String? = null,
 )
+
+/** The lane a clip belongs to. A clip without a [Track.laneId] is its own lane. */
+val Track.lane: String get() = laneId ?: id
 
 data class SavedSetting(
     val id: String = uid(),
@@ -62,6 +70,12 @@ data class Project(
     val mixFormat: String? = null,
     /** Project-level Pro rows with no track to attach to (legacy flag, web import). Track-level uses live on [Track.premiumUses]. */
     val premiumLegacy: List<PremiumUse> = emptyList(),
+    /**
+     * Project crop on the timeline, applied to every track at export. Null start = from the start of the content,
+     * null end = to the end of the content. The cropped audio stays in the project and can be dragged back.
+     */
+    val cropStartMs: Int? = null,
+    val cropEndMs: Int? = null,
 ) {
     /** Free users may preview, but need server-verified Pro to export when this is true. Derived from the manifest. */
     val premiumUsed: Boolean get() = premiumLegacy.isNotEmpty() || tracks.any { it.premiumUses.isNotEmpty() }

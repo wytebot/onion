@@ -17,16 +17,24 @@ import java.io.File
 object OfflineRenderer {
     /** Renders the whole mix to a stereo 16-bit WAV. Returns its length in seconds, or null if it couldn't be rendered. */
     suspend fun renderMix(project: Project, rate: Int, out: File): Float? = withContext(Dispatchers.IO) {
-        runCatching {
+        val len = runCatching {
             session(project, rate)?.use { s -> NativeBridge.nOfflineRenderMix(s.handle, out.absolutePath) }
-        }.getOrNull()?.takeIf { it > 0f }
+        }.getOrNull()?.takeIf { it > 0f } ?: return@withContext null
+        cropped(project, out, len)
     }
 
     /** Renders one track alone, padded to the full mix length, so stems line up with the mix. Seconds, or null. */
     suspend fun renderStem(project: Project, rate: Int, trackId: String, out: File): Float? = withContext(Dispatchers.IO) {
-        runCatching {
+        val len = runCatching {
             session(project, rate)?.use { s -> NativeBridge.nOfflineRenderStem(s.handle, trackId, out.absolutePath) }
-        }.getOrNull()?.takeIf { it > 0f }
+        }.getOrNull()?.takeIf { it > 0f } ?: return@withContext null
+        cropped(project, out, len)
+    }
+
+    /** The project crop: the cropped audio is removed from the file, so it never reaches an export or preview. */
+    private fun cropped(project: Project, out: File, len: Float): Float? {
+        if (project.cropStartMs == null && project.cropEndMs == null) return len
+        return WavCrop.trim(out, project.cropStartMs ?: 0, project.cropEndMs)
     }
 
     private class Session(val handle: Long) : Closeable {
@@ -47,6 +55,7 @@ object OfflineRenderer {
                 if (file == null || !NativeBridge.nOfflineSetTrack(s.handle, t.id, file, t.volume, t.pan, t.muted, t.solo, t.offsetMs)) {
                     s.close(); return null
                 }
+                NativeBridge.nOfflineSetAutoLevel(s.handle, t.id, AutoLevel.targetDb(t.kind))   // same lift as live playback, so the export sounds like the preview
                 NativeBridge.nOfflineSetClipEdit(s.handle, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs)
                 NativeBridge.nOfflineSetAutomation(s.handle, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume)
                 for (def in EFFECTS) {

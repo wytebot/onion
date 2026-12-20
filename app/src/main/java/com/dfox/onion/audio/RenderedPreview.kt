@@ -15,6 +15,8 @@ import java.security.MessageDigest
  */
 fun renderKey(p: Project): String {
     val sb = StringBuilder()
+    sb.append("lv=").append(AutoLevel.VERSION).append('|')
+    sb.append("crop=").append(p.cropStartMs).append(',').append(p.cropEndMs).append('|')
     for (t in p.tracks) {
         val file = t.audioFile?.let { File(it) }
         sb.append(t.id).append('|').append(t.audioFile).append('|')

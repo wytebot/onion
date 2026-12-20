@@ -86,7 +86,7 @@ val Project.premiumManifest: List<PremiumManifestEntry>
 val Project.premiumFeatureLabels: List<String>
     get() = premiumManifest.sortedBy { it.use.firstUsedAt }.map { it.use.label }.distinct()
 
-// ---- JSON (shared by ProjectStore and DfoxArchive) ----
+// ---- JSON (shared by ProjectStore and OnionArchive) ----
 fun premiumToJson(l: List<PremiumUse>): JSONArray = JSONArray(l.map { u ->
     JSONObject().put("id", u.id).put("label", u.label).put("kind", u.kind.name).put("first", u.firstUsedAt).put("last", u.lastUsedAt).put("count", u.count)
 })
