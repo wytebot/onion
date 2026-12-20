@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,7 +66,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -76,7 +79,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dfox.onion.audio.EngineState
+import androidx.compose.foundation.layout.BoxScope
 import com.dfox.onion.data.Track
+import com.dfox.onion.data.lane
 import com.dfox.onion.data.TrackKind
 import com.dfox.onion.ui.theme.OnionColors as C
 import kotlinx.coroutines.delay
@@ -153,7 +158,29 @@ class TimelineActions(
     val onDismissMenu: () -> Unit,
     val onNotify: (String) -> Unit,
     val onHaptic: () -> Unit,
+    /** Long press on an empty part of a lane: track id, time in seconds at the press, and the press point on screen. */
+    val onEmptyLongPress: (String, Float, Rect) -> Unit = { _, _, _ -> },
+    /** A long press on a clip that doesn't move: toggles it as one of the two clips to merge. */
+    val onClipMark: (Track) -> Unit = {},
+    /** Crop mode: a crop line was grabbed, and then dragged to [Float] seconds. */
+    val onCropBegin: () -> Unit = {},
+    val onCropDrag: (CropEdge, Float) -> Unit = { _, _ -> },
 )
+
+private val MergeMark = Color(0xFFFFC857)
+
+/** One of the two project crop lines. */
+enum class CropEdge { Start, End }
+
+/** Where the crop lines sit (seconds) and whether each one has been moved away from the content edge. */
+class CropView(val startSec: Float, val endSec: Float, val startSet: Boolean, val endSet: Boolean)
+
+/** First clip start and last clip end, in ms. The default crop lines sit here. */
+fun timelineSpanMs(tracks: List<Track>): Pair<Int, Int> {
+    val clips = tracks.filter { it.audioFile != null }
+    if (clips.isEmpty()) return 0 to 0
+    return clips.minOf { it.offsetMs }.coerceAtLeast(0) to clips.maxOf { it.offsetMs + windowMs(it) }
+}
 
 private class Metrics(
     val ppsPx: Float,
@@ -167,6 +194,8 @@ private class Metrics(
     val armedId: String?,
     val hScroll: ScrollState,
     val viewportPx: Float,
+    val marks: Set<String> = emptySet(),
+    val crop: CropView = CropView(0f, 0f, false, false),
 ) {
     fun snapSec(sec: Float): Float {
         if (!snapOn) return sec
@@ -198,8 +227,18 @@ fun StudioTimeline(
     hScroll: ScrollState,
     actions: TimelineActions,
     modifier: Modifier = Modifier,
+    mergeMarks: Set<String> = emptySet(),
+    cropStartMs: Int? = null,
+    cropEndMs: Int? = null,
 ) {
     val density = LocalDensity.current
+    val span = remember(tracks) { timelineSpanMs(tracks) }
+    val cropView = CropView(
+        startSec = (cropStartMs ?: span.first) / 1000f,
+        endSec = (cropEndMs ?: span.second) / 1000f,
+        startSet = cropStartMs != null,
+        endSet = cropEndMs != null,
+    )
     val ppsPx = with(density) { dpPerSec.dp.toPx() }
     val infoPx = with(density) { InfoW.toPx() }
     val live = eng.playing || eng.recording
@@ -216,7 +255,7 @@ fun StudioTimeline(
 
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val vwPx = (constraints.maxWidth - infoPx).coerceAtLeast(60f)
-        val m = Metrics(ppsPx, dpPerSec, live, cropMode, snapOn, gridOn, bpm, selectedId, armedId, hScroll, vwPx)
+        val m = Metrics(ppsPx, dpPerSec, live, cropMode, snapOn, gridOn, bpm, selectedId, armedId, hScroll, vwPx, mergeMarks, cropView)
 
         // While playing or recording the tracks scroll under the playhead so it stays where it was; stopped, it just marks the spot.
         LaunchedEffect(live) { if (live) anchorPx = (eng.positionSec * ppsPx - hScroll.value).coerceIn(0f, vwPx) }
@@ -273,15 +312,17 @@ fun StudioTimeline(
                 AddLayerRow(actions.onAddLayer)
                 // The take lands after the last non-beat layer, so the live row sits exactly there: on stop it turns into that
                 // layer's row without anything above it changing height, and the list doesn't jump.
-                val liveAt = ordered.indexOfLast { it.kind != TrackKind.Beat } + 1
-                ordered.forEachIndexed { i, t ->
+                // One row per lane. A split puts both halves in the same lane, so they share a row.
+                val lanes = remember(ordered) { ordered.groupBy { it.lane }.values.toList() }
+                val liveAt = lanes.indexOfLast { it.first().kind != TrackKind.Beat } + 1
+                lanes.forEachIndexed { i, parts ->
                     if (i == liveAt && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom)
                     TrackRow(
-                        t = t, m = m, widthDp = widthDp, peaksKey = t.audioFile,
+                        parts = parts, m = m, widthDp = widthDp,
                         active = drag, setDrag = { drag = it }, actions = actions,
                     )
                 }
-                if (liveAt >= ordered.size && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom)
+                if (liveAt >= lanes.size && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom)
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -419,10 +460,11 @@ private fun kindIcon(k: TrackKind) = when (k) {
 
 @Composable
 private fun TrackRow(
-    t: Track, m: Metrics, widthDp: Float, peaksKey: String?,
+    parts: List<Track>, m: Metrics, widthDp: Float,
     active: ActiveDrag?, setDrag: (ActiveDrag?) -> Unit, actions: TimelineActions,
 ) {
-    val selected = m.selectedId == t.id
+    val t = parts.first()                                   // the lane's name, buttons and settings come from its first clip
+    val selected = parts.any { m.selectedId == it.id }
     val armed = m.armedId == t.id
     val color = C.TrackColors[t.colorIndex % C.TrackColors.size]
     Row(
@@ -475,31 +517,51 @@ private fun TrackRow(
             }
         }
         Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(m.hScroll)) {
-            Lane(t, m, widthDp, peaksKey, active, setDrag, actions, color)
+            Lane(parts, m, widthDp, active, setDrag, actions, color)
+        }
+    }
+}
+
+/**
+ * Pan the timeline from a lane. A horizontal drag moves the whole timeline, from anywhere on the lane, clip or empty.
+ * A vertical drag is left alone, so the track list still scrolls up and down. The first movement decides which it is.
+ */
+private suspend fun AwaitPointerEventScope.panTimeline(
+    pointerId: PointerId, x0: Float, y0: Float, slopPx: Float, hScroll: ScrollState,
+) {
+    var lastX = x0
+    var lastY = y0
+    var sx = 0f
+    var sy = 0f
+    var mode = 0            // 0 undecided, 1 horizontal (we take it), -1 vertical (leave it to the list)
+    drag(pointerId) { ch ->
+        val dx = ch.position.x - lastX
+        val dy = ch.position.y - lastY
+        lastX = ch.position.x
+        lastY = ch.position.y
+        if (mode == 0) {
+            sx += dx; sy += dy
+            if (abs(sx) > slopPx || abs(sy) > slopPx) {
+                mode = if (abs(sx) > abs(sy)) 1 else -1
+                if (mode == 1) { ch.consume(); hScroll.dispatchRawDelta(-sx) }   // include the movement made before the decision
+            }
+        } else if (mode == 1) {
+            ch.consume()
+            hScroll.dispatchRawDelta(-dx)
         }
     }
 }
 
 @Composable
 private fun Lane(
-    t: Track, m: Metrics, widthDp: Float, peaksKey: String?,
+    parts: List<Track>, m: Metrics, widthDp: Float,
     active: ActiveDrag?, setDrag: (ActiveDrag?) -> Unit, actions: TimelineActions, color: Color,
 ) {
-    val peaks = rememberPeaks(peaksKey)
-    val tRef by rememberUpdatedState(t)
+    val partsRef by rememberUpdatedState(parts)
     val mRef by rememberUpdatedState(m)
     val actionsRef by rememberUpdatedState(actions)
     val setDragRef by rememberUpdatedState(setDrag)
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-
-    val d = active?.takeIf { it.trackId == t.id }
-    val eff = if (d != null) previewTrack(d, m.hScroll.value.toFloat(), m.ppsPx, m::snapSec, m.cropMode) else t
-    val selected = m.selectedId == t.id
-    val hasClip = eff.audioFile != null && windowMs(eff) > 0
-    val clipLeftDp = (eff.offsetMs / 1000f * m.dpPerSec).dp
-    val clipWidthDp = max(2f, windowMs(eff) / 1000f * m.dpPerSec).dp
-    val lifted = d?.kind == DragKind.Lift
-    val showHandles = hasClip && !m.live && (selected || m.cropMode)
 
     Box(
         Modifier.width(widthDp.dp).fillMaxHeight().clipToBounds()
@@ -518,19 +580,59 @@ private fun Lane(
                     }
                 }
             }
-            .pointerInput(t.id) {
+            .drawBehind {
+                // Cropped areas are dimmed on every track. Crop mode shows the two lines across all tracks.
+                val cv = m.crop
+                val dim = Color.Black.copy(alpha = .6f)
+                if (cv.startSet) drawRect(dim, Offset(0f, 0f), Size((cv.startSec * m.ppsPx).coerceAtLeast(0f), size.height))
+                if (cv.endSet) {
+                    val x = cv.endSec * m.ppsPx
+                    drawRect(dim, Offset(x, 0f), Size((size.width - x).coerceAtLeast(0f), size.height))
+                }
+                if (m.cropMode) {
+                    for (sec in listOf(cv.startSec, cv.endSec)) {
+                        val x = sec * m.ppsPx
+                        drawRect(Color(0xFFE9E9EE), Offset(x - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
+                    }
+                }
+            }
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val c = mRef
-                    val tr = tRef
+                    val ps = partsRef
                     val act = actionsRef
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val x0 = down.position.x
                     val slop = 26.dp.toPx()
+                    // Crop mode: a press near one of the two lines drags that line across all tracks.
+                    if (c.cropMode) {
+                        val near = 24.dp.toPx()
+                        val ds = abs(x0 - c.crop.startSec * c.ppsPx)
+                        val de = abs(x0 - c.crop.endSec * c.ppsPx)
+                        if (minOf(ds, de) <= near) {
+                            val edge = if (ds <= de) CropEdge.Start else CropEdge.End
+                            down.consume()
+                            act.onCropBegin()
+                            drag(down.id) { ch ->
+                                ch.consume()
+                                act.onCropDrag(edge, c.snapSec(ch.position.x / c.ppsPx).coerceAtLeast(0f))
+                            }
+                            return@awaitEachGesture
+                        }
+                    }
+                    // The clip under the finger (inside first, then within the handle slop). An empty spot uses the lane's first clip.
+                    fun spanOf(p: Track): Pair<Float, Float> {
+                        val l = p.offsetMs / 1000f * c.ppsPx
+                        return l to l + windowMs(p) / 1000f * c.ppsPx
+                    }
+                    val hit = ps.firstOrNull { p -> val (l, r) = spanOf(p); x0 >= l && x0 <= r }
+                        ?: ps.firstOrNull { p -> val (l, r) = spanOf(p); x0 >= l - slop && x0 <= r + slop }
+                    val tr = hit ?: ps.first()
                     val left = tr.offsetMs / 1000f * c.ppsPx
                     val handleLeft = max(left, HandleInset.toPx())      // a clip starting before 0 keeps a reachable start handle on screen
                     val right = left + windowMs(tr) / 1000f * c.ppsPx
-                    val clip = tr.audioFile != null && right > left
-                    val canTrim = clip && !c.live && (c.cropMode || c.selectedId == tr.id)
+                    val clip = hit != null && tr.audioFile != null && right > left
+                    val canTrim = clip && !c.live && !c.cropMode && c.selectedId == tr.id
                     val dl = abs(x0 - handleLeft)
                     val dr = abs(x0 - right)
                     val edge = when {
@@ -541,7 +643,10 @@ private fun Lane(
                     fun commit(a: ActiveDrag) {
                         val fin = previewTrack(a, c.hScroll.value.toFloat(), c.ppsPx, c::snapSec, c.cropMode)
                         setDragRef(null)
-                        if (!a.moved) return
+                        if (!a.moved) {
+                        if (a.kind == DragKind.Lift) act.onClipMark(tr)     // long press without moving: mark for merge
+                        return
+                    }
                         if (a.kind == DragKind.Lift) {
                             if (fin.offsetMs != a.base.offsetMs) act.onMoveClip(tr.id, fin.offsetMs)
                         } else {
@@ -585,6 +690,9 @@ private fun Lane(
                                 if (abs(ch.position.x - x0) > 2f) a.moved = true
                             }
                             commit(a)
+                        } else if (currentEvent.changes.any { it.id == down.id && it.pressed }) {
+                            panTimeline(down.id, x0, down.position.y, 8.dp.toPx(), c.hScroll)
+                            return@awaitEachGesture
                         } else {
                             val up = currentEvent.changes.firstOrNull { it.id == down.id }
                             val isTap = up != null && !up.pressed && !up.isConsumed
@@ -599,88 +707,44 @@ private fun Lane(
                         }
                         return@awaitEachGesture
                     }
-                    // Empty lane: tap moves the playhead there and selects the track; dragging scrolls the timeline.
-                    val up = waitForUpOrCancellation()
-                    if (up != null && !c.live) {
+                    // Empty lane: a long press offers "Paste here" at the pressed spot; a tap moves the playhead
+                    // there and selects the track; dragging scrolls the timeline.
+                    val lp = awaitLongPressOrCancellation(down.id)
+                    if (lp != null) {
+                        if (!c.live) {
+                            act.onHaptic()
+                            act.onSelect(tr.id)
+                            act.onDismissMenu()
+                            val origin = coords?.localToWindow(Offset(x0, 0f)) ?: Offset.Zero
+                            act.onEmptyLongPress(tr.id, c.snapSec(x0 / c.ppsPx).coerceAtLeast(0f),
+                                Rect(origin.x, origin.y, origin.x + 2f, origin.y + size.height))
+                        }
+                        waitForUpOrCancellation()
+                        return@awaitEachGesture
+                    }
+                    if (currentEvent.changes.any { it.id == down.id && it.pressed }) {
+                        panTimeline(down.id, x0, down.position.y, 8.dp.toPx(), c.hScroll)
+                        return@awaitEachGesture
+                    }
+                    val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                    val tapped = up != null && !up.pressed && abs(up.position.x - x0) < 8.dp.toPx()
+                    if (tapped && !c.live) {
                         act.onSelect(tr.id)
                         act.onDismissMenu()
-                        act.onSeek(c.snapSec(up.position.x / c.ppsPx).coerceAtLeast(0f))
+                        act.onSeek(c.snapSec(up!!.position.x / c.ppsPx).coerceAtLeast(0f))
                     }
                 }
             }
     ) {
-        if (hasClip) {
-            val fromMs = eff.trimStartMs
-            val toMs = (eff.durationSec * 1000f).toInt() - eff.trimEndMs
-            val clipLeftPx = eff.offsetMs / 1000f * m.ppsPx
-            val scrollNow = { m.hScroll.value.toFloat() }
-
-            // Crop mode shows the audio that was cut off, dimmed, so it can be dragged back in.
-            if (m.cropMode) {
-                if (eff.trimStartMs > 0) {
-                    val w = (eff.trimStartMs / 1000f * m.dpPerSec).dp
-                    ClipWave(
-                        peaks, 0, eff.trimStartMs, color.copy(alpha = .28f),
-                        Modifier.offset(x = clipLeftDp - w).width(w).fillMaxHeight().padding(vertical = 12.dp),
-                        scrollNow, clipLeftPx - eff.trimStartMs / 1000f * m.ppsPx, m.viewportPx,
-                    )
-                }
-                if (eff.trimEndMs > 0) {
-                    val w = (eff.trimEndMs / 1000f * m.dpPerSec).dp
-                    ClipWave(
-                        peaks, toMs, (eff.durationSec * 1000f).toInt(), color.copy(alpha = .28f),
-                        Modifier.offset(x = clipLeftDp + clipWidthDp).width(w).fillMaxHeight().padding(vertical = 12.dp),
-                        scrollNow, clipLeftPx + windowMs(eff) / 1000f * m.ppsPx, m.viewportPx,
-                    )
-                }
-            }
-            if (lifted) {
-                // Ghost where the clip came from.
-                val gl = (d!!.base.offsetMs / 1000f * m.dpPerSec).dp
-                Box(
-                    Modifier.offset(x = gl).width(clipWidthDp).fillMaxHeight().padding(vertical = 8.dp)
-                        .border(1.dp, Color.White.copy(alpha = .25f), RoundedCornerShape(3.dp))
-                )
-            }
-            val shape = if (selected || lifted) RoundedCornerShape(7.dp) else RoundedCornerShape(3.dp)
-            Box(
-                Modifier.offset(x = clipLeftDp).width(clipWidthDp).fillMaxHeight()
-                    .padding(vertical = if (selected || lifted) 5.dp else 9.dp)
-                    .border(if (selected || lifted) 2.dp else 1.dp, if (selected || lifted) Color.White else color.copy(alpha = .45f), shape)
-                    .clip(shape)
-                    .background(color.copy(alpha = if (lifted) .26f else .12f))
-            ) {
-                ClipWave(
-                    peaks, fromMs, toMs, color.copy(alpha = if (t.muted) .45f else 1f), Modifier.fillMaxSize().padding(vertical = 3.dp),
-                    scrollNow, clipLeftPx, m.viewportPx,
-                )
-                FadeCurves(eff)
-                if (selected) Box(
-                    Modifier.align(Alignment.Center).fillMaxWidth()
-                        .drawBehind {
-                            drawLine(
-                                Color(0xE6D47CDE), Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 4f)),
-                            )
-                        }
-                )
-            }
-            if (showHandles) {
-                val handleLeftDp = max(clipLeftDp.value, HandleInset.value).dp
-                Handle(Modifier.align(Alignment.CenterStart).offset(x = handleLeftDp - 7.dp))
-                Handle(Modifier.align(Alignment.CenterStart).offset(x = clipLeftDp + clipWidthDp - 5.dp))
-                if (d != null && d.kind != DragKind.Lift) {
-                    val sec = if (d.kind == DragKind.CropStart) eff.offsetMs / 1000f else (eff.offsetMs + windowMs(eff)) / 1000f
-                    val at = if (d.kind == DragKind.CropStart) handleLeftDp else clipLeftDp + clipWidthDp
-                    Text(
-                        "%d:%04.1f".format((sec / 60).toInt(), sec % 60), color = Color.White, fontSize = 10.sp,
-                        modifier = Modifier.align(Alignment.TopStart).offset(x = at - 16.dp, y = 0.dp)
-                            .background(Color(0xCC000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                }
+        parts.forEach { p ->
+            key(p.id) {
+                val dd = active?.takeIf { it.trackId == p.id }
+                val eff = if (dd != null) previewTrack(dd, m.hScroll.value.toFloat(), m.ppsPx, m::snapSec, m.cropMode) else p
+                LanePiece(p, eff, dd, m.selectedId == p.id, color, m)
             }
         }
     }
+
 }
 
 @Composable
@@ -713,4 +777,72 @@ private fun FadeCurves(t: Track) {
             drawLine(line, Offset(r, 0f), Offset(w, h), strokeWidth = 1.5.dp.toPx())
         }
     }
+}
+
+
+@Composable
+private fun BoxScope.LanePiece(p: Track, eff: Track, dd: ActiveDrag?, selected: Boolean, color: Color, m: Metrics) {
+    val peaks = rememberPeaks(p.audioFile)
+    val d = dd
+    val hasClip = eff.audioFile != null && windowMs(eff) > 0
+    val clipLeftDp = (eff.offsetMs / 1000f * m.dpPerSec).dp
+    val clipWidthDp = max(2f, windowMs(eff) / 1000f * m.dpPerSec).dp
+    val lifted = d?.kind == DragKind.Lift
+    val showHandles = hasClip && !m.live && selected && !m.cropMode
+    val marked = m.marks.contains(p.id)
+        if (hasClip) {
+            val fromMs = eff.trimStartMs
+            val toMs = (eff.durationSec * 1000f).toInt() - eff.trimEndMs
+            val clipLeftPx = eff.offsetMs / 1000f * m.ppsPx
+            val scrollNow = { m.hScroll.value.toFloat() }
+
+            if (lifted) {
+                // Ghost where the clip came from.
+                val gl = (d!!.base.offsetMs / 1000f * m.dpPerSec).dp
+                Box(
+                    Modifier.offset(x = gl).width(clipWidthDp).fillMaxHeight().padding(vertical = 8.dp)
+                        .border(1.dp, Color.White.copy(alpha = .25f), RoundedCornerShape(3.dp))
+                )
+            }
+            val shape = if (selected || lifted) RoundedCornerShape(7.dp) else RoundedCornerShape(3.dp)
+            Box(
+                Modifier.offset(x = clipLeftDp).width(clipWidthDp).fillMaxHeight()
+                    .padding(vertical = if (selected || lifted) 5.dp else 9.dp)
+                    .border(
+                        if (marked || selected || lifted) 2.dp else 1.dp,
+                        if (marked) MergeMark else if (selected || lifted) Color.White else color.copy(alpha = .45f), shape,
+                    )
+                    .clip(shape)
+                    .background(color.copy(alpha = if (lifted) .26f else .12f))
+            ) {
+                ClipWave(
+                    peaks, fromMs, toMs, color.copy(alpha = if (p.muted) .45f else 1f), Modifier.fillMaxSize().padding(vertical = 3.dp),
+                    scrollNow, clipLeftPx, m.viewportPx,
+                )
+                FadeCurves(eff)
+                if (selected) Box(
+                    Modifier.align(Alignment.Center).fillMaxWidth()
+                        .drawBehind {
+                            drawLine(
+                                Color(0xE6D47CDE), Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 4f)),
+                            )
+                        }
+                )
+            }
+            if (showHandles) {
+                val handleLeftDp = max(clipLeftDp.value, HandleInset.value).dp
+                Handle(Modifier.align(Alignment.CenterStart).offset(x = handleLeftDp - 7.dp))
+                Handle(Modifier.align(Alignment.CenterStart).offset(x = clipLeftDp + clipWidthDp - 5.dp))
+                if (d != null && d.kind != DragKind.Lift) {
+                    val sec = if (d.kind == DragKind.CropStart) eff.offsetMs / 1000f else (eff.offsetMs + windowMs(eff)) / 1000f
+                    val at = if (d.kind == DragKind.CropStart) handleLeftDp else clipLeftDp + clipWidthDp
+                    Text(
+                        "%d:%04.1f".format((sec / 60).toInt(), sec % 60), color = Color.White, fontSize = 10.sp,
+                        modifier = Modifier.align(Alignment.TopStart).offset(x = at - 16.dp, y = 0.dp)
+                            .background(Color(0xCC000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
 }

@@ -23,7 +23,7 @@ class ExportCleanupTest {
     }
 
     @Test fun never_touches_project_archives_or_other_files() {
-        val files = listOf("/e/project.dfox" to old, "/e/notes.txt" to old)
+        val files = listOf("/e/project.onion" to old, "/e/notes.txt" to old)
         assertEquals(emptyList<String>(), ExportCleanup.staleFiles(files, emptySet(), now))
     }
 }
