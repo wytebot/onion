@@ -13,8 +13,25 @@ class MainActivity : ComponentActivity() {
     private val vm: OnionViewModel by viewModels()
 
     private fun handleLink(i: android.content.Intent?) {
-        val uri = i?.data ?: return
+        val intent = i ?: return
+        val uri = intent.data ?: return
+        // A .onion archive opened from Files, email or a chat app: import it as a new project, then open it.
+        if (intent.action == android.content.Intent.ACTION_VIEW && (uri.scheme == "content" || uri.scheme == "file")) {
+            if (isOnionArchive(uri)) vm.importDfox(uri) { id -> if (id != null) vm.openFromLink(id) }
+            else vm.notify("Only .onion project archives can be opened here")
+            return
+        }
         projectIdFromLink(uri.scheme, uri.host, uri.pathSegments.firstOrNull())?.let { vm.openFromLink(it) }
+    }
+
+    /** Checks the file's name, since other apps don't always give a useful MIME type. */
+    private fun isOnionArchive(uri: android.net.Uri): Boolean {
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+        return name?.endsWith(".onion", ignoreCase = true) == true
     }
 
     override fun onResume() {

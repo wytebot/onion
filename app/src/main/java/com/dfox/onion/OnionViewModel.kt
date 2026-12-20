@@ -17,6 +17,9 @@ import com.dfox.onion.audio.RenderedPreview
 import com.dfox.onion.audio.renderKey
 import com.dfox.onion.audio.mixMime
 import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.Context
 import android.media.AudioDeviceCallback
@@ -113,6 +116,40 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<UiState> = _ui
 
     private val prefs = app.getSharedPreferences("onion_prefs", Context.MODE_PRIVATE)
+
+    /**
+     * Studio resume. The project open in the studio is remembered in prefs ([markStudio]); if the process dies (Android reclaiming memory,
+     * a crash, swiping the app away) the next launch offers it back once ([resumeOffer]). Yes opens it, No discards it.
+     * While an offer is unanswered the marker is left alone, so closing the app again still offers it next time.
+     */
+    private val resumeCandidate: String? = prefs.getString("studio_project", null)
+    private var resumePending = resumeCandidate != null
+    private val _resumeOffer = MutableStateFlow<String?>(null)
+    val resumeOffer: StateFlow<String?> = _resumeOffer
+
+    /** Called by the app shell as the user moves: a project id while they are in its studio screens, null once they are back at the library. */
+    fun markStudio(id: String?) {
+        if (resumePending) return
+        prefs.edit().apply { if (id == null) remove("studio_project") else putString("studio_project", id) }.apply()
+    }
+
+    /** Yes: returns the project id to open in the studio. */
+    fun acceptResume(): String? {
+        val id = _resumeOffer.value ?: return null
+        _resumeOffer.value = null
+        resumePending = false
+        openProject(id)
+        return id
+    }
+
+    /** No: the project is discarded. */
+    fun declineResume() {
+        val id = _resumeOffer.value ?: return
+        _resumeOffer.value = null
+        resumePending = false
+        prefs.edit().remove("studio_project").apply()
+        delete(id)
+    }
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val deviceCb = object : AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = enforceMonitorRoute()
@@ -224,6 +261,10 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val list = store.loadAll()
             _ui.update { it.copy(projects = list, loaded = true) }
+            if (resumeCandidate != null) {
+                if (list.any { it.id == resumeCandidate }) _resumeOffer.value = resumeCandidate
+                else { resumePending = false; prefs.edit().remove("studio_project").apply() }   // the project is gone; nothing to offer
+            }
             if (CrashGuard.consumeCrashNotice(getApplication())) notify("Onion closed unexpectedly last time. Your projects were saved.")
             onExportJobs(ExportHub.jobs.value)
         }
@@ -395,6 +436,13 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private fun editTrack(pid: String, tid: String, f: (Track) -> Track) =
         edit(pid) { p -> p.copy(tracks = p.tracks.map { if (it.id == tid) f(it) else it }) }
 
+    /** Applies [f] to every clip in the lane that [tid] belongs to (lane-level settings and audio). */
+    private fun editLane(pid: String, tid: String, f: (Track) -> Track) =
+        edit(pid) { p ->
+            val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return@edit p
+            p.copy(tracks = p.tracks.map { if (it.lane == lane) f(it) else it })
+        }
+
     fun addTrack(pid: String, name: String, kind: TrackKind, durationSec: Float = 0f, file: String? = null): String? {
         val p = project(pid) ?: return null
         val t = Track(name = name, kind = kind, colorIndex = p.tracks.size % 6, durationSec = durationSec, audioFile = file)
@@ -426,27 +474,48 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun removeTrack(pid: String, tid: String) = edit(pid, touch = true) { p -> p.copy(tracks = p.tracks.filterNot { it.id == tid }) }
+    /** Deletes the whole lane (every clip in it). */
+    fun removeTrack(pid: String, tid: String) = edit(pid, touch = true) { p ->
+        val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return@edit p
+        p.copy(tracks = p.tracks.filterNot { it.lane == lane })
+    }
+    /** Deletes one clip; the other clips in its lane stay. */
+    fun removeClip(pid: String, tid: String) = edit(pid, touch = true) { p -> p.copy(tracks = p.tracks.filterNot { it.id == tid }) }
     fun renameTrack(pid: String, tid: String, name: String) = editTrack(pid, tid) { it.copy(name = name.trim().ifEmpty { it.name }) }
-    fun setVolume(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(volume = v.coerceIn(0f, 1.5f)) }
+    fun setVolume(pid: String, tid: String, v: Float) = editLane(pid, tid) { it.copy(volume = v.coerceIn(0f, 1.5f)) }
     /** Live mixer slider updates share the snapshot created at the start of the gesture. */
     fun setVolumeLive(pid: String, tid: String, v: Float) {
         val p = project(pid) ?: return
-        val updated = p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(volume = v.coerceIn(0f, 1.5f)) else it })
+        val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return
+        val updated = p.copy(tracks = p.tracks.map { if (it.lane == lane) it.copy(volume = v.coerceIn(0f, 1.5f)) else it })
         commit(updated, touch = false, recordHistory = false)
     }
-    fun setPan(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(pan = v.coerceIn(-1f, 1f)) }
+    fun setPan(pid: String, tid: String, v: Float) = editLane(pid, tid) { it.copy(pan = v.coerceIn(-1f, 1f)) }
     /** Live pan slider updates share the snapshot created at the start of the gesture (see [beginClipEditHistory]). */
     fun setPanLive(pid: String, tid: String, v: Float) {
         val p = project(pid) ?: return
-        commit(p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(pan = v.coerceIn(-1f, 1f)) else it }), touch = false, recordHistory = false)
+        val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return
+        commit(p.copy(tracks = p.tracks.map { if (it.lane == lane) it.copy(pan = v.coerceIn(-1f, 1f)) else it }), touch = false, recordHistory = false)
     }
-    fun toggleMute(pid: String, tid: String) = editTrack(pid, tid) { it.copy(muted = !it.muted) }
-    fun toggleSolo(pid: String, tid: String) = editTrack(pid, tid) { it.copy(solo = !it.solo) }
+    fun toggleMute(pid: String, tid: String) = edit(pid) { p ->
+        val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return@edit p
+        val v = !p.tracks.first { it.lane == lane }.muted
+        p.copy(tracks = p.tracks.map { if (it.lane == lane) it.copy(muted = v) else it })
+    }
+    fun toggleSolo(pid: String, tid: String) = edit(pid) { p ->
+        val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return@edit p
+        val v = !p.tracks.first { it.lane == lane }.solo
+        p.copy(tracks = p.tracks.map { if (it.lane == lane) it.copy(solo = v) else it })
+    }
     fun setOffset(pid: String, tid: String, ms: Int) = editTrack(pid, tid) { it.copy(offsetMs = ms.coerceIn(-2000, 2000)) }
     fun nudgeOffset(pid: String, tid: String, deltaMs: Int) = editTrack(pid, tid) { it.copy(offsetMs = (it.offsetMs + deltaMs).coerceIn(-2000, 2000)) }
     /** Timeline move (lift-and-drag, Snap to start, Time Shift): one undo step, any position on the timeline. */
     fun setClipOffset(pid: String, tid: String, ms: Int) = editTrack(pid, tid) { it.copy(offsetMs = ms.coerceIn(-2000, 600_000)) }
+    /** Live Time Shift: the clip follows the slider. The undo step is taken when the sheet opens (see beginClipEditHistory). */
+    fun setClipOffsetLive(pid: String, tid: String, ms: Int) {
+        val p = project(pid) ?: return
+        commit(p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(offsetMs = ms.coerceIn(-2000, 600_000)) else it }), touch = false, recordHistory = false)
+    }
     /** Timeline crop: trim in/out and the matching start position change together, so the audio stays where it was. One undo step. */
     fun cropClip(pid: String, tid: String, trimStartMs: Int, trimEndMs: Int, offsetMs: Int) = editTrack(pid, tid) { t ->
         val maxMs = (t.durationSec * 1000).toInt().coerceAtLeast(0)
@@ -456,10 +525,17 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val fi = t.fadeInMs.coerceIn(0, avail)
         t.copy(trimStartMs = s, trimEndMs = e, offsetMs = offsetMs.coerceIn(-2000, 600_000), fadeInMs = fi, fadeOutMs = t.fadeOutMs.coerceIn(0, (avail - fi).coerceAtLeast(0)))
     }
-    /** Copy + Paste at playhead: a copy of the clip as a new layer starting at [atMs]. */
-    fun pasteTrackAt(pid: String, sourceTid: String, atMs: Int) = edit(pid, touch = true) { p ->
+    /**
+     * Paste a copy of a clip as a new layer starting at [atMs]. With [afterTid] the layer goes right under that lane
+     * (the lane where the paste was requested); without it, it goes to the end.
+     */
+    fun pasteTrackAt(pid: String, sourceTid: String, atMs: Int, afterTid: String? = null) = edit(pid, touch = true) { p ->
         val t = p.tracks.firstOrNull { it.id == sourceTid } ?: return@edit p
-        p.copy(tracks = p.tracks + t.copy(id = uid(), name = "${t.name} copy", offsetMs = atMs.coerceIn(-2000, 600_000), createdAt = System.currentTimeMillis()))
+        val copy = t.copy(id = uid(), name = "${t.name} copy", laneId = null, offsetMs = atMs.coerceIn(-2000, 600_000), createdAt = System.currentTimeMillis())
+        val idx = afterTid?.let { a -> p.tracks.indexOfFirst { it.id == a } } ?: -1
+        val list = p.tracks.toMutableList()
+        if (idx >= 0) list.add(idx + 1, copy) else list.add(copy)
+        p.copy(tracks = list)
     }
     fun playFromStart() { if (!focusOrNotify()) return; engine.seek(0f); engine.play(); releaseFocusIfIdleSoon() }
     /** Start one undoable gesture/edit session (used by continuous fade controls). */
@@ -497,54 +573,146 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             fadeInMs = (fadeInMs ?: t.fadeInMs).coerceIn(0, (maxMs - start - end).coerceAtLeast(0)),
             fadeOutMs = (fadeOutMs ?: t.fadeOutMs).coerceIn(0, (maxMs - start - end).coerceAtLeast(0)))
     }
-    fun splitTrack(pid: String, tid: String) = edit(pid, touch = true) { p ->
+    /**
+     * Splits a clip at [atMs] on the timeline (the playhead). Both halves stay in the clip's lane.
+     * The playhead must be over the clip, with at least 200 ms on each side of the cut.
+     */
+    fun splitTrack(pid: String, tid: String, atMs: Int) = edit(pid, touch = true) { p ->
         val t = p.tracks.firstOrNull { it.id == tid } ?: return@edit p
         val available = (t.durationSec * 1000).toInt() - t.trimStartMs - t.trimEndMs
-        if (available < 1000) return@edit p
-        val cut = available / 2
-        val left = t.copy(trimEndMs = t.trimEndMs + available - cut, fadeOutMs = 0)
-        val right = t.copy(id = uid(), name = "${t.name} (part 2)", offsetMs = t.offsetMs + cut, trimStartMs = t.trimStartMs + cut, fadeInMs = 0, createdAt = System.currentTimeMillis())
+        val cut = atMs - t.offsetMs
+        if (cut < 200 || cut > available - 200) {
+            notify("Move the playhead over the clip to split it")
+            return@edit p
+        }
+        val lane = t.lane
+        val left = t.copy(laneId = lane, trimEndMs = t.trimEndMs + available - cut, fadeOutMs = 0)
+        val right = t.copy(id = uid(), name = "${t.name} (part 2)", laneId = lane, offsetMs = t.offsetMs + cut, trimStartMs = t.trimStartMs + cut, fadeInMs = 0, createdAt = System.currentTimeMillis())
         p.copy(tracks = p.tracks.flatMap { if (it.id == tid) listOf(left, right) else listOf(it) })
     }
     fun moveTrack(pid: String, tid: String, direction: Int) = edit(pid, touch = true) { p ->
         val i = p.tracks.indexOfFirst { it.id == tid }; val j = (i + direction).coerceIn(0, p.tracks.lastIndex)
         if (i < 0 || i == j) p else p.copy(tracks = p.tracks.toMutableList().also { val v = it.removeAt(i); it.add(j, v) })
     }
-    fun mergeSplitPart(pid: String, tid: String) {
-        val p = project(pid) ?: return
-        val i = p.tracks.indexOfFirst { it.id == tid }
-        if (i < 0 || i >= p.tracks.lastIndex) { notify("No following split part to merge"); return }
-        val a = p.tracks[i]; val b = p.tracks[i + 1]
-        val aLen = (a.durationSec * 1000).toInt() - a.trimStartMs - a.trimEndMs
-        val adjacent = a.audioFile != null && a.audioFile == b.audioFile && b.offsetMs == a.offsetMs + aLen
-        if (!adjacent) { notify("The next track is not the matching adjacent split part"); return }
-        val merged = a.copy(trimEndMs = b.trimEndMs, fadeOutMs = b.fadeOutMs)
-        commit(p.copy(tracks = p.tracks.filterNot { it.id == b.id }.map { if (it.id == a.id) merged else it }))
-        ack("Split clips merged")
+    /** The project's content in ms: from the first clip's start to the last clip's end. Used for the crop lines. */
+    fun contentSpanMs(p: Project): Pair<Int, Int> {
+        val clips = p.tracks.filter { it.audioFile != null }
+        if (clips.isEmpty()) return 0 to 0
+        val start = clips.minOf { it.offsetMs }.coerceAtLeast(0)
+        val end = clips.maxOf { it.offsetMs + ((it.durationSec * 1000).toInt() - it.trimStartMs - it.trimEndMs).coerceAtLeast(0) }
+        return start to end
     }
-    fun setAutomation(pid: String, tid: String, enabled: Boolean? = null, start: Float? = null, end: Float? = null) = editTrack(pid, tid) { t ->
+
+    /**
+     * Moves one of the two project crop lines (all tracks together). The start stays at least 500 ms before the end;
+     * the end stays at least 500 ms after the start. A line dragged back to the content edge is the default again.
+     * [live] updates during a drag, without an undo step per tick.
+     */
+    fun setCropBound(pid: String, start: Boolean, ms: Int, live: Boolean = false) {
+        val p = project(pid) ?: return
+        val (cs, ce) = contentSpanMs(p)
+        var s = p.cropStartMs
+        var e = p.cropEndMs
+        if (start) {
+            val hi = ((e ?: ce) - 500).coerceAtLeast(0)
+            s = ms.coerceIn(0, hi)
+        } else {
+            val lo = (s ?: cs) + 500
+            e = if (ce <= lo) ce else ms.coerceIn(lo, ce)
+        }
+        if (e != null && e >= ce) e = null
+        commit(p.copy(cropStartMs = s, cropEndMs = e), touch = !live, recordHistory = !live)
+    }
+
+    /**
+     * Merges two clips into one. Both keep their places on the timeline; the space between them becomes silence.
+     * Clips from the same lane keep that lane's settings. Clips from different lanes are baked with their own settings,
+     * and the merged clip gets its own lane with default settings.
+     */
+    fun mergeClips(pid: String, aId: String, bId: String) {
+        val p = project(pid) ?: return
+        val a0 = p.tracks.firstOrNull { it.id == aId } ?: return
+        val b0 = p.tracks.firstOrNull { it.id == bId } ?: return
+        if (a0.kind == TrackKind.Beat || b0.kind == TrackKind.Beat) { notify("Beat clips can't be merged"); return }
+        if (a0.audioFile == null || b0.audioFile == null) { notify("Both clips need audio to merge"); return }
+        if (_ui.value.vocalBusy != null || engine.state.value.recording || engine.state.value.playing) { notify("Stop recording or playback before merging"); return }
+        val sameLane = a0.lane == b0.lane
+        val poller = beginVocalJob("Merging clips…")
+        viewModelScope.launch {
+            val rate = AudioHost.offlineRate()
+            val out = File(store.audioDir(pid), "merge-${uid()}.wav")
+            // Same lane: the lane's settings stay on the merged clip, so they are left out of the render (no double processing).
+            val probe = listOf(a0, b0).map { t ->
+                if (sameLane) t.copy(volume = 1f, pan = 0f, muted = false, solo = false, effects = emptyMap(), automationEnabled = false, laneId = null)
+                else t.copy(solo = false, laneId = null)
+            }
+            val len = AudioHost.renderLock.withLock {
+                runCatching { OfflineRenderer.renderMix(p.copy(tracks = probe, cropStartMs = null, cropEndMs = null), rate, out) }.getOrNull()
+            }
+            if (len == null || !out.isFile) {
+                out.delete(); endVocalJob(poller)
+                notify("Couldn't merge these clips")
+                return@launch
+            }
+            val durMs = (len * 1000f).toInt()
+            val startMs = minOf(a0.offsetMs, b0.offsetMs)
+            val endMs = maxOf(a0.offsetMs + (a0.durationSec * 1000).toInt() - a0.trimStartMs - a0.trimEndMs,
+                              b0.offsetMs + (b0.durationSec * 1000).toInt() - b0.trimStartMs - b0.trimEndMs)
+            val base = if (a0.offsetMs <= b0.offsetMs) a0 else b0
+            var merged = base.copy(
+                id = uid(), laneId = if (sameLane) a0.laneId else null,
+                audioFile = out.absolutePath, sourceFile = null, durationSec = len,
+                offsetMs = startMs, trimStartMs = startMs, trimEndMs = (durMs - endMs).coerceAtLeast(0),
+                fadeInMs = 0, fadeOutMs = 0, createdAt = System.currentTimeMillis(),
+                premiumUses = (a0.premiumUses + b0.premiumUses).distinctBy { it.id },
+            )
+            if (!sameLane) merged = merged.copy(volume = 1f, pan = 0f, muted = false, solo = false, effects = emptyMap(),
+                automationEnabled = false, automationStartVolume = 1f, automationEndVolume = 1f)
+            edit(pid, touch = true) { cur ->
+                val ids = setOf(a0.id, b0.id)
+                val at = cur.tracks.take(cur.tracks.indexOfFirst { it.id == base.id }.coerceAtLeast(0)).count { it.id !in ids }
+                val rest = cur.tracks.filterNot { it.id in ids }.toMutableList()
+                rest.add(at.coerceAtMost(rest.size), merged)
+                cur.copy(tracks = rest)
+            }
+            endVocalJob(poller)
+            ack("Clips merged · the gap between them is silence")
+        }
+    }
+    fun setAutomation(pid: String, tid: String, enabled: Boolean? = null, start: Float? = null, end: Float? = null) = editLane(pid, tid) { t ->
         t.copy(automationEnabled = enabled ?: t.automationEnabled, automationStartVolume = (start ?: t.automationStartVolume).coerceIn(0f, 1.5f), automationEndVolume = (end ?: t.automationEndVolume).coerceIn(0f, 1.5f))
     }
     fun arm(tid: String?) = _ui.update { it.copy(armedTrackId = if (it.armedTrackId == tid) null else tid) }
     fun duplicateTrack(pid: String, tid: String) = edit(pid, touch = true) { p ->
         val t = p.tracks.firstOrNull { it.id == tid } ?: return@edit p
-        p.copy(tracks = p.tracks + t.copy(id = uid(), name = "${t.name} copy", createdAt = System.currentTimeMillis()))
+        p.copy(tracks = p.tracks + t.copy(id = uid(), name = "${t.name} copy", laneId = null, createdAt = System.currentTimeMillis()))
     }
 
     // ---------- effects ----------
-    fun toggleEffect(pid: String, tid: String, key: String) = editTrack(pid, tid) { t ->
+    fun toggleEffect(pid: String, tid: String, key: String) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
         t.copy(effects = t.effects + (key to cur.copy(enabled = !cur.enabled)))
     }
-    fun setEffectAmount(pid: String, tid: String, key: String, amount: Int) = editTrack(pid, tid) { t ->
+    fun setEffectAmount(pid: String, tid: String, key: String, amount: Int) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
         t.copy(effects = t.effects + (key to cur.copy(enabled = true, amount = amount.coerceIn(0, 100))))   // the preset stays selected: it decides the character, Amount only its strength
     }
-    fun applyPreset(pid: String, tid: String, key: String, preset: String) = editTrack(pid, tid) { t ->
+    /** Live strength while a slider drags: no undo step per tick (see beginClipEditHistory). */
+    fun setEffectAmountLive(pid: String, tid: String, key: String, amount: Int) {
+        val p = project(pid) ?: return
+        val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return
+        commit(p.copy(tracks = p.tracks.map { t ->
+            if (t.lane != lane) t else {
+                val cur = t.effects[key] ?: EffectState()
+                t.copy(effects = t.effects + (key to cur.copy(enabled = true, amount = amount.coerceIn(0, 100))))
+            }
+        }), touch = false, recordHistory = false)
+    }
+    fun applyPreset(pid: String, tid: String, key: String, preset: String) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
         t.copy(effects = t.effects + (key to cur.copy(enabled = true, preset = preset, amount = (PRESET_AMOUNT[preset] ?: cur.amount).coerceIn(0, 100))))
     }
-    fun setEffectMix(pid: String, tid: String, key: String, mix: Int) = editTrack(pid, tid) { t ->
+    fun setEffectMix(pid: String, tid: String, key: String, mix: Int) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
         t.copy(effects = t.effects + (key to cur.copy(enabled = true, mix = mix.coerceIn(0, 100))))
     }
@@ -559,7 +727,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             })
         } else {
             val cardId = "card:${premiumSlug(card.name)}"
-            editTrack(pid, tid) { track ->
+            editLane(pid, tid) { track ->
                 val fx = track.effects.toMutableMap()
                 card.levels.forEach { (key, amount) ->
                     val old = fx[key] ?: EffectState()
@@ -575,10 +743,10 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun applyGenre(pid: String, tid: String, preset: GenrePreset) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
         if (t.kind == TrackKind.Beat) { notify("Genre presets are for voice tracks, not the beat"); return }
-        editTrack(pid, tid) { it.copy(effects = applyGenrePreset(it.effects, preset)) }
+        editLane(pid, tid) { it.copy(effects = applyGenrePreset(it.effects, preset)) }
         ack("${preset.name} applied")
     }
-    fun resetTrackEffects(pid: String, tid: String) = editTrack(pid, tid) { it.copy(effects = emptyMap(), volume = 1f, pan = 0f) }
+    fun resetTrackEffects(pid: String, tid: String) = editLane(pid, tid) { it.copy(effects = emptyMap(), volume = 1f, pan = 0f) }
     fun resetAllTracks(pid: String) = edit(pid) { p -> p.copy(tracks = p.tracks.map { it.copy(effects = emptyMap(), volume = 1f, pan = 0f) }) }
 
     // ---------- saved settings ----------
@@ -586,7 +754,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val snaps = p.tracks.map { SavedSetting(trackId = it.id, trackName = it.name, volume = it.volume, pan = it.pan, effects = it.effects) }
         p.copy(savedSettings = (snaps + p.savedSettings).take(60))
     }
-    fun restoreSetting(pid: String, s: SavedSetting) = editTrack(pid, s.trackId) { it.copy(volume = s.volume, pan = s.pan, effects = s.effects) }
+    fun restoreSetting(pid: String, s: SavedSetting) = editLane(pid, s.trackId) { it.copy(volume = s.volume, pan = s.pan, effects = s.effects) }
     fun deleteSetting(pid: String, id: String) = edit(pid) { p -> p.copy(savedSettings = p.savedSettings.filterNot { it.id == id }) }
 
     // ---------- recording / transport ----------
@@ -600,6 +768,10 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             if (startingRecording || stoppingRecording) return
             if (!focusOrNotify()) return
+            if (ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                notify("Microphone permission is needed to record. Allow it in Android settings and try again")
+                return
+            }
             recordingPid = pid
             // Monitoring needs a wired/USB route; Bluetooth is too slow to sing along to live.
             val hp = Headphones.monitorSafe(audioManager)
@@ -655,7 +827,12 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val armed = _ui.value.armedTrackId
         val target = project(pid)?.tracks?.firstOrNull { it.id == armed && it.kind != TrackKind.Beat }
         if (target != null) {
-            editTrack(pid, target.id) { it.copy(audioFile = file, durationSec = take.durationSec, sourceFile = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList()) }
+            edit(pid) { p ->
+                val lane = target.lane
+                p.copy(tracks = p.tracks.filterNot { it.lane == lane && it.id != target.id }.map {
+                    if (it.id == target.id) it.copy(laneId = null, audioFile = file, durationSec = take.durationSec, sourceFile = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList()) else it
+                })
+            }
             _ui.update { it.copy(armedTrackId = null, selectedTrackId = target.id) }
             return
         }
@@ -824,7 +1001,10 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { getApplication<Application>().contentResolver.openOutputStream(uri, "w")?.use { out -> f.inputStream().use { it.copyTo(out) } } ?: error("No output stream") }.isSuccess
                 }
             } finally { hideProcessing() }
-            notify(if (copied) "Saved ${f.name} to your device" else "Couldn't save to that location. Try another folder, or share it.")
+            val job = ExportHub.jobs.value.firstOrNull { it.id == jobId }
+            // Saving a mix from the result page keeps (or puts) the song in Finished projects, even if it was moved back since.
+            if (copied && job != null && !job.stems && project(job.projectId)?.finished == false) setFinished(job.projectId, true)
+            notify(if (copied) "Saved ${f.name} to your device${if (job?.stems == false) ". Moved to Finished projects" else ""}" else "Couldn't save to that location. Try another folder, or share it.")
         }
     }
 
@@ -845,6 +1025,44 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Opens the copy that was published to Music, in whatever player the user picks. */
+    /** True when a finished project's mix is still stored in the app, so it can be downloaded without rendering again. */
+    fun hasSavedMix(id: String): Boolean = project(id)?.mixFile?.let { File(it).isFile } == true
+
+    /**
+     * Downloads a finished project to the device. Android 10+: straight into Music/Onion. Android 8-9 has no such route, so the screen
+     * asks for a destination and calls [saveFinishedTo]; [downloadNeedsPicker] says which. If the stored mix is gone (cleaned up), a
+     * fresh one is rendered and saved the same way as the Review page's Save button.
+     */
+    val downloadNeedsPicker: Boolean get() = !MediaStorePublisher.available
+
+    fun downloadFinished(id: String) {
+        val p = project(id) ?: return
+        val f = p.mixFile?.let { File(it) }?.takeIf { it.isFile }
+        if (f == null) { exportMix(id, p.mixFormat ?: "wav", publish = true); return }
+        val format = p.mixFormat ?: f.extension.ifEmpty { "wav" }
+        viewModelScope.launch {
+            showProcessing("Saving to your device…", PublishNames.displayName(p.name, format, false))
+            val uri = try { withContext(Dispatchers.IO) { MediaStorePublisher.publish(getApplication(), f, p.name, format, false) } } finally { hideProcessing() }
+            notify(if (uri != null) "Saved to ${PublishNames.placeLabel(false)}: ${PublishNames.displayName(p.name, format, false)}"
+                   else "Couldn't save “${p.name}”. Check your storage space and try again.")
+        }
+    }
+
+    /** Android 8-9 path: copies a finished project's stored mix to a document the user picked. */
+    fun saveFinishedTo(id: String, uri: Uri) {
+        val f = project(id)?.mixFile?.let { File(it) }?.takeIf { it.isFile }
+        if (f == null) { notify("That mix is no longer stored on this device. Open the project and save it from Review."); return }
+        viewModelScope.launch {
+            showProcessing("Saving to your device…", f.name)
+            val copied = try {
+                withContext(Dispatchers.IO) {
+                    runCatching { getApplication<Application>().contentResolver.openOutputStream(uri, "w")?.use { out -> f.inputStream().use { it.copyTo(out) } } ?: error("No output stream") }.isSuccess
+                }
+            } finally { hideProcessing() }
+            notify(if (copied) "Saved ${f.name} to your device" else "Couldn't save to that location. Try another folder.")
+        }
+    }
+
     fun openSaved(jobId: String) {
         val job = ExportHub.jobs.value.firstOrNull { it.id == jobId } ?: return
         val uri = job.savedUri?.let(Uri::parse) ?: return
@@ -880,7 +1098,9 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         }
         for (job in jobs) {
             if (job.state == JobState.Ready && pendingPublishNotice.remove(job.id)) {
-                notify(if (job.savedUri != null) "Saved to ${PublishNames.placeLabel(job.stems)}: ${PublishNames.displayName(job.projectName, job.format, job.stems)}"
+                // A saved mix has already been written back to the project above (finished = true), so say where it went.
+                val finishedNote = if (job.stems) "" else ". Moved to Finished projects"
+                notify(if (job.savedUri != null) "Saved to ${PublishNames.placeLabel(job.stems)}: ${PublishNames.displayName(job.projectName, job.format, job.stems)}$finishedNote"
                        else "Couldn't save to ${PublishNames.placeLabel(job.stems)}. Use Share on the export instead.")
             } else if (job.state == JobState.Failed) pendingPublishNotice.remove(job.id)
             if (job.state != JobState.Ready) continue
@@ -894,7 +1114,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 val copied = withContext(Dispatchers.IO) {
                     runCatching { getApplication<Application>().contentResolver.openOutputStream(uri, "w")?.use { out -> f.inputStream().use { it.copyTo(out) } } ?: error("No output stream") }.isSuccess
                 }
-                notify(if (copied) "Saved ${f.name} to your device" else "Couldn't save to that location. Try another folder, or share it from Review.")
+                notify(if (copied) "Saved ${f.name} to your device${if (job.stems) "" else ". Moved to Finished projects"}" else "Couldn't save to that location. Try another folder, or share it from Review.")
             }
         }
     }
@@ -941,9 +1161,9 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             val dst = File(store.audioDir(pid), "polished-${uid()}.wav")
             val ok = withContext(Dispatchers.Default) { NativeBridge.nVocal(base.absolutePath, dst.absolutePath, 0, "", "", clean, power, width, 0, 0, false) }
             if (!ok) { dst.delete(); endVocalJob(poller); notify(if (vocalCancelRequested) "Polish cancelled · original kept" else "Polish failed on this take"); return@launch }
-            val dur = DfoxArchive.wavDurationSec(dst) ?: t.durationSec
+            val dur = OnionArchive.wavDurationSec(dst) ?: t.durationSec
             if (current != base) current.delete()
-            editTrack(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = base.absolutePath, durationSec = dur) }
+            editLane(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = base.absolutePath, durationSec = dur) }
             endVocalJob(poller)
             ack("Vocal polished")
         }
@@ -969,9 +1189,9 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 notify(if (vocalCancelRequested) "$label cancelled · original kept" else "$label could not process this take; the original was kept")
                 return@launch
             }
-            val duration = DfoxArchive.wavDurationSec(dst) ?: t.durationSec
+            val duration = OnionArchive.wavDurationSec(dst) ?: t.durationSec
             if (current != original) current.delete()
-            editTrack(pid, tid) { tr ->
+            editLane(pid, tid) { tr ->
                 val moved = tr.copy(audioFile = dst.absolutePath, sourceFile = original.absolutePath, durationSec = duration)
                 if (premium) moved.withPremium("render:${premiumSlug(label)}", label, PremiumKind.Render) else moved
             }
@@ -994,12 +1214,13 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             "deesser" to EffectState(true, 85, "Strong S control", 100), "saturation" to EffectState(true, 35, "Warm tape", 24),
             "limiter" to EffectState(true, 72, "Transparent peak", 100), "eq" to EffectState(true, 90, "Vocal clarity", 100),
             "transient" to EffectState(true, 82, "Punchy attack", 100))
-        editTrack(pid, tid) { it.copy(effects = it.effects + chain) }
+        editLane(pid, tid) { it.copy(effects = it.effects + chain) }
     }
 
     /** Spectral denoise (STFT Wiener gain, noise profile from the take's quietest frames): the native counterpart of the web Denoise Voice Pro tool. */
-    fun denoiseVoice(pid: String, tid: String) = replaceVocalFile(pid, tid, "Denoise Voice", { src, dst ->
-        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 6, "", "", .7f, 0f, 0f, 0, 0, false)
+    /** [strength] 0..1: how much noise is removed. Renders a new take; the original is kept for undo. */
+    fun denoiseVoice(pid: String, tid: String, strength: Float = .7f) = replaceVocalFile(pid, tid, "Denoise Voice", { src, dst ->
+        NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 6, "", "", strength.coerceIn(0f, 1f), 0f, 0f, 0, 0, false)
     })
 
     /** Phone-microphone correction: rumble cut, boxiness and harsh-presence dips, air restore. Pro, like the other one-tap repair tools. */
@@ -1027,7 +1248,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
         val orig = t.sourceFile?.let(::File)?.takeIf { it.isFile } ?: return
         val polished = t.audioFile?.let(::File)
-        editTrack(pid, tid) { it.copy(audioFile = orig.absolutePath, sourceFile = null, durationSec = DfoxArchive.wavDurationSec(orig) ?: it.durationSec) }
+        editLane(pid, tid) { it.copy(audioFile = orig.absolutePath, sourceFile = null, durationSec = OnionArchive.wavDurationSec(orig) ?: it.durationSec) }
         if (polished != null && polished != orig) polished.delete()
         ack("Original take restored")
     }
@@ -1052,7 +1273,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 if (!ok) { dst.delete(); continue }
                 if (vocalCancelRequested) { dst.delete(); break }
                 added += Track(
-                    name = "${t.name} · ${v.name}", kind = TrackKind.Choir, colorIndex = (i + 1) % 6, durationSec = DfoxArchive.wavDurationSec(dst) ?: t.durationSec, audioFile = dst.absolutePath,
+                    name = "${t.name} · ${v.name}", kind = TrackKind.Choir, colorIndex = (i + 1) % 6, durationSec = OnionArchive.wavDurationSec(dst) ?: t.durationSec, audioFile = dst.absolutePath,
                     volume = v.volume, pan = v.pan, offsetMs = t.offsetMs,
                     effects = mapOf("compressor" to EffectState(true, 32, "Vocal"), "highpass" to EffectState(true, 24, "Vocal rumble cut"), "reverb" to EffectState(true, 30, "Medium room", 25)),
                 )
@@ -1196,23 +1417,23 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportDfox(pid: String) {
+    fun exportOnion(pid: String) {
         val p = project(pid) ?: return
         if (p.tracks.none { it.audioFile != null }) { notify("Nothing to archive yet — add a track first"); return }
         viewModelScope.launch {
-            showProcessing("Exporting project…", "Packing tracks into a .dfox file")
-            val f = try { withContext(Dispatchers.IO) { runCatching { DfoxArchive.export(p, store.exportDir()) }.getOrNull() } } finally { hideProcessing() }
+            showProcessing("Exporting project…", "Packing tracks into a .onion file")
+            val f = try { withContext(Dispatchers.IO) { runCatching { OnionArchive.export(p, store.exportDir()) }.getOrNull() } } finally { hideProcessing() }
             if (f == null) notify("Archive export failed — check free storage") else { notify("Archived ${f.name}"); shareFile(f, "application/octet-stream") }
         }
     }
 
-    /** Restores a .dfox archive as a new project and returns its id through [onDone] (null on failure). */
+    /** Restores a .onion archive as a new project and returns its id through [onDone] (null on failure). */
     fun importDfox(uri: Uri, onDone: (String?) -> Unit) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             notify("Opening archive…")
             val pid = uid()
-            val p = withContext(Dispatchers.IO) { runCatching { DfoxArchive.import(ctx, uri, store.audioDir(pid), pid) }.getOrNull() }
+            val p = withContext(Dispatchers.IO) { runCatching { OnionArchive.import(ctx, uri, store.audioDir(pid), pid) }.getOrNull() }
             if (p == null) { withContext(Dispatchers.IO) { File(ctx.filesDir, "audio/$pid").deleteRecursively() }; notify("That isn't a valid Onion archive"); onDone(null) }
             else { commit(p); notify("Restored “${p.name}”"); onDone(p.id) }
         }
