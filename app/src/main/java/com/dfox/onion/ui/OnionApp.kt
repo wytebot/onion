@@ -152,6 +152,17 @@ fun OnionApp(vm: OnionViewModel) {
         )
     }
 
+    ui.signInError?.let { err ->
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { vm.clearSignInError() }, containerColor = C.Surface2,
+            title = { Text("Sign-in failed", color = C.Text) },
+            text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(err, color = C.Text2) } },
+            confirmButton = { TextButton({ clipboard.setText(androidx.compose.ui.text.AnnotatedString(err)) }) { Text("Copy", color = C.Accent) } },
+            dismissButton = { TextButton({ vm.clearSignInError() }) { Text("Close", color = C.Text2) } },
+        )
+    }
+
     ui.processing?.let { ProcessingDialog(it, ui.processingDetail, if (ui.processingBackgroundable) ({ vm.dismissProcessing() }) else null) }
 
     // Sign in when signed out, sign out when signed in. Same account calls as Settings.

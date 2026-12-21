@@ -347,7 +347,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                             vm.beginClipEditHistory(id)
                             val current = t.effects["deesser"]
                             if (current?.preset == null) vm.applyPreset(id, t.id, "deesser", "Soft S control")
-                            val start = current?.amount ?: 50
+                            val start = current?.amount ?: 15
                             vm.setEffectAmount(id, t.id, "deesser", start)
                             deesserFor = t.id to start
                             clipMenu = null
