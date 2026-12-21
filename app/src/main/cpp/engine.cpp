@@ -70,7 +70,11 @@ bool Engine::openOutput(bool lowLatency) {
     if (r != oboe::Result::OK) { LOGE("open output failed: %s", oboe::convertToText(r)); out_.reset(); return false; }
     if (rate_ == 0) rate_ = out_->getSampleRate();
     outLowLatency_ = lowLatency;
-    out_->setBufferSizeInFrames(outputBufferFrames(lowLatency, out_->getFramesPerBurst(), out_->getSampleRate()));
+    int bufFrames = outputBufferFrames(lowLatency, out_->getFramesPerBurst(), out_->getSampleRate());
+    // A shared stream (earpiece, many headsets, any device that refuses exclusive) is mixed by the system with other audio.
+    // Two bursts is too little slack there: it underruns into clicks, which is the glitch heard on the live monitor.
+    if (out_->getSharingMode() == oboe::SharingMode::Shared) bufFrames = std::max(bufFrames, std::max(out_->getFramesPerBurst() * 4, out_->getSampleRate() / 100));
+    out_->setBufferSizeInFrames(bufFrames);
     LOGI("output: %d Hz, burst %d, buffer %d, %s, api %s", out_->getSampleRate(), out_->getFramesPerBurst(), out_->getBufferSizeInFrames(),
          lowLatency ? "low latency (recording)" : "playback buffer", oboe::convertToText(out_->getAudioApi()));
     return true;
@@ -104,6 +108,11 @@ bool Engine::init() {
 std::string Engine::info() const {
     if (!out_) return "Oboe (no output)";
     return std::string("Oboe · ") + oboe::convertToText(out_->getAudioApi()) + " · " + std::to_string(rate_) + " Hz · burst " + std::to_string(out_->getFramesPerBurst());
+}
+
+int Engine::outputDeviceId() {
+    std::lock_guard<std::mutex> g(streamMu_);
+    return out_ ? out_->getDeviceId() : 0;
 }
 
 bool Engine::setTrack(const std::string& id, const std::string& path, float vol, float pan, bool mute, bool solo, int offsetMs) {

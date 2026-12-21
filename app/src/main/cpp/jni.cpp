@@ -29,6 +29,7 @@ FN(jlong, nCreate)(JNIEnv*, jobject) {
 }
 FN(void, nDestroy)(JNIEnv*, jobject, jlong h) { delete E(h); }
 FN(jstring, nInfo)(JNIEnv* env, jobject, jlong h) { return env->NewStringUTF(E(h)->info().c_str()); }
+FN(jint, nOutputDeviceId)(JNIEnv*, jobject, jlong h) { return E(h)->outputDeviceId(); }
 
 FN(jboolean, nSetTrack)(JNIEnv* env, jobject, jlong h, jstring id, jstring path, jfloat vol, jfloat pan, jboolean mute, jboolean solo, jint offsetMs) {
     return E(h)->setTrack(str(env, id), str(env, path), vol, pan, mute, solo, offsetMs);
@@ -54,6 +55,7 @@ FN(jboolean, nIsRunning)(JNIEnv*, jobject, jlong h) { return E(h)->running(); }
 FN(void, nSetMetronome)(JNIEnv*, jobject, jlong h, jboolean on, jint bpm) { E(h)->setMetronome(on, bpm); }
 FN(void, nSetMonitor)(JNIEnv*, jobject, jlong h, jboolean on) { E(h)->setMonitor(on); }
 FN(void, nSetMonitorVolume)(JNIEnv*, jobject, jlong h, jfloat v) { E(h)->setMonitorVolume(v); }
+FN(void, nSetSonicProfile)(JNIEnv*, jobject, jlong h, jint profile, jfloat strength) { E(h)->setSonicProfile(profile, strength); }
 FN(jboolean, nStartMonitor)(JNIEnv*, jobject, jlong h) { return E(h)->startMonitor() ? JNI_TRUE : JNI_FALSE; }
 FN(void, nStopMonitor)(JNIEnv*, jobject, jlong h) { E(h)->stopMonitor(); }
 FN(jboolean, nMonitorActive)(JNIEnv*, jobject, jlong h) { return E(h)->monitorActive() ? JNI_TRUE : JNI_FALSE; }

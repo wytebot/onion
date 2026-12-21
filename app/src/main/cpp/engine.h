@@ -17,6 +17,7 @@ public:
     bool init();                         // opens the output stream (does not start it)
     int sampleRate() const { return rate_; }   // output rate; offline renders use it so WAV mapping matches live
     std::string info() const;
+    int outputDeviceId();
 
     bool setTrack(const std::string& id, const std::string& path, float vol, float pan, bool mute, bool solo, int offsetMs);
     void updateTrack(const std::string& id, float vol, float pan, bool mute, bool solo, int offsetMs);
@@ -42,6 +43,7 @@ public:
     void setMetronome(bool on, int bpm) { if (mixer_) mixer_->setMetronome(on, bpm); }
     void setMonitor(bool on) { if (mixer_) mixer_->setMonitor(on); monitor_.store(on); }
     void setMonitorVolume(float v) { if (mixer_) mixer_->setMonitorVolume(v); }
+    void setSonicProfile(int profile, float strength) { if (mixer_) mixer_->setSonicProfile(profile, strength); }
     /** Live monitoring with no take running: opens the mic only to feed the headphones (through the monitor effects). Blocking: call off the main thread. */
     bool startMonitor();
     void stopMonitor();
