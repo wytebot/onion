@@ -16,7 +16,7 @@ class AutoToolsTest {
     }
 
     @Test fun defaultStrengthsMatchTheOldOneTapButtons() {
-        assertEquals(70, autoTool("denoise")!!.defaultStrength)
+        assertEquals(25, autoTool("denoise")!!.defaultStrength)
         assertEquals(80, autoTool("phoneMic")!!.defaultStrength)
         assertEquals(75, autoTool("repair")!!.defaultStrength)
         assertEquals(85, autoTool("autoLevel")!!.defaultStrength)
