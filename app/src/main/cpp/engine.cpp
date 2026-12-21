@@ -299,7 +299,7 @@ oboe::Result Engine::openInput() {
     return r;
 }
 
-bool Engine::startRecord(const std::string& path, bool monitor) {
+bool Engine::startRecord(const std::string& path, bool monitor, double startSec) {
     std::lock_guard<std::mutex> rg(recMu_);
     if (!mixer_ || recording_) return false;
     stopMonitorLocked();                 // the take opens its own input; monitoring continues through it
@@ -321,7 +321,7 @@ bool Engine::startRecord(const std::string& path, bool monitor) {
     trimFrames_ = 0;
     writer_ = std::thread(&Engine::writerLoop, this, path);
 
-    mixer_->seek(0);
+    mixer_->seek((int64_t)(std::max(0.0, startSec) * rate_));   // the beat and the other layers play from the playhead, not from 0
     mixer_->prefetch();
     mixer_->setRecording(true);
     mixer_->setRunning(true);

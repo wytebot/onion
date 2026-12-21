@@ -49,7 +49,15 @@ val googleApiKey: String? = ((googleClient?.get("api_key") as? List<*>)?.firstOr
 val googleWebClientId: String? = (googleClient?.get("oauth_client") as? List<*>)?.filterIsInstance<Map<*, *>>()
     ?.firstOrNull { it["client_type"].toString() == "3" }?.get("client_id") as? String
 if (googleConfigFile == null) logger.warn("google-services.json not found in the project root. Google sign-in uses gradle.properties values; a release build will fail.")
-else if (googleClient == null) logger.warn("${googleConfigFile.name} has no client for package $appId.")
+else if (googleClient == null) {
+    // A file that is present but registered for another package silently fell back to gradle.properties, which belong to a different
+    // Firebase project, so Google sign-in failed with no obvious reason. Stop the build and say exactly what is wrong.
+    val found = (groovy.json.JsonSlurper().parse(googleConfigFile) as? Map<*, *>)?.get("client").let { it as? List<*> }.orEmpty().filterIsInstance<Map<*, *>>()
+        .mapNotNull { ((it["client_info"] as? Map<*, *>)?.get("android_client_info") as? Map<*, *>)?.get("package_name") as? String }
+    throw GradleException("${googleConfigFile.name} has no Android app for package '$appId'. It only has: ${found.ifEmpty { listOf("(none)") }.joinToString()}.\n" +
+        "In Firebase console > Project settings > Your apps, add an Android app with exactly '$appId' and this build's SHA-1 and SHA-256 " +
+        "(run ./gradlew signingReport), enable Google under Authentication > Sign-in method, then download google-services.json again into the project root.")
+}
 
 android {
     namespace = "com.dfox.onion"

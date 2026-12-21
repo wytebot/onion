@@ -308,22 +308,25 @@ void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
     if (avail > (size_t)n * 4) mon->discard(avail - (size_t)n * 2);  // keep monitor latency bounded
     monFx_->setTempo((float)bpm_.load(std::memory_order_relaxed));
     const bool fx = monFx_->active();   // also true while a switched-off effect fades or a tail rings out
+    const float from = monGainCur_, to = monGain_.load(std::memory_order_relaxed);
+    const float step = (to - from) / (float)std::max<int32_t>(1, n);   // ramp over the block so dragging the slider doesn't click
+    monGainCur_ = to;
     int32_t done = 0;
     while (done < n) {
         const int32_t chunk = std::min<int32_t>(n - done, 2048);
         const size_t got = mon->read(monTmp_, (size_t)chunk);
         if (!fx) {
-            for (size_t i = 0; i < got; i++) { out[2 * (done + i)] += monTmp_[i]; out[2 * (done + i) + 1] += monTmp_[i]; }
+            for (size_t i = 0; i < got; i++) { const float v = monTmp_[i] * (from + step * (float)(done + (int32_t)i + 1)); out[2 * (done + i)] += v; out[2 * (done + i) + 1] += v; }
             if ((int32_t)got < chunk) break;
         } else {
             // Mono mic into the stereo chain. Missing frames are silence, so echo and reverb tails keep ringing after the voice stops.
             for (int32_t i = 0; i < chunk; i++) { const float v = (size_t)i < got ? monTmp_[i] : 0.f; monSt_[2 * i] = v; monSt_[2 * i + 1] = v; }
             monFx_->process(monSt_, chunk);
-            for (int32_t i = 0; i < 2 * chunk; i++) { const float v = monSt_[i]; out[2 * (size_t)done + i] += std::isfinite(v) ? v : 0.f; }
+            for (int32_t i = 0; i < 2 * chunk; i++) { const float v = monSt_[i] * (from + step * (float)(done + i / 2 + 1)); out[2 * (size_t)done + i] += std::isfinite(v) ? v : 0.f; }
         }
         done += chunk;
     }
-    if (fx) for (int32_t i = 0; i < 2 * n; i++) out[i] = std::max(-1.f, std::min(1.f, out[i]));   // effects can boost; never clip the stream
+    if (fx || from > 1.f || to > 1.f) for (int32_t i = 0; i < 2 * n; i++) out[i] = std::max(-1.f, std::min(1.f, out[i]));   // effects or the fader can boost; never clip the stream
 }
 
 void Mixer::render(float* out, int32_t frames, SpscRing* mon) {

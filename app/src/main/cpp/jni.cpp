@@ -45,7 +45,7 @@ FN(jboolean, nPlay)(JNIEnv*, jobject, jlong h) { return E(h)->play(); }
 FN(void, nPause)(JNIEnv*, jobject, jlong h) { E(h)->pause(); }
 FN(void, nStop)(JNIEnv*, jobject, jlong h) { E(h)->stop(); }
 FN(void, nSeek)(JNIEnv*, jobject, jlong h, jfloat sec) { E(h)->seek(sec); }
-FN(jboolean, nStartRecord)(JNIEnv* env, jobject, jlong h, jstring path, jboolean monitor) { return E(h)->startRecord(str(env, path), monitor); }
+FN(jboolean, nStartRecord)(JNIEnv* env, jobject, jlong h, jstring path, jboolean monitor, jfloat startSec) { return E(h)->startRecord(str(env, path), monitor, (double)startSec); }
 FN(jfloat, nStopRecord)(JNIEnv*, jobject, jlong h) { return (jfloat)E(h)->stopRecord(); }
 
 FN(jfloat, nPosition)(JNIEnv*, jobject, jlong h) { return (jfloat)E(h)->positionSec(); }
@@ -53,6 +53,7 @@ FN(jfloat, nInputLevel)(JNIEnv*, jobject, jlong h) { return E(h)->inputLevel(); 
 FN(jboolean, nIsRunning)(JNIEnv*, jobject, jlong h) { return E(h)->running(); }
 FN(void, nSetMetronome)(JNIEnv*, jobject, jlong h, jboolean on, jint bpm) { E(h)->setMetronome(on, bpm); }
 FN(void, nSetMonitor)(JNIEnv*, jobject, jlong h, jboolean on) { E(h)->setMonitor(on); }
+FN(void, nSetMonitorVolume)(JNIEnv*, jobject, jlong h, jfloat v) { E(h)->setMonitorVolume(v); }
 FN(jboolean, nStartMonitor)(JNIEnv*, jobject, jlong h) { return E(h)->startMonitor() ? JNI_TRUE : JNI_FALSE; }
 FN(void, nStopMonitor)(JNIEnv*, jobject, jlong h) { E(h)->stopMonitor(); }
 FN(jboolean, nMonitorActive)(JNIEnv*, jobject, jlong h) { return E(h)->monitorActive() ? JNI_TRUE : JNI_FALSE; }

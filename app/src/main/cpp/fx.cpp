@@ -279,13 +279,14 @@ struct FxChain::Impl {
     }
 
     static float defMix(const std::string& k) {
-        // Default wet levels when the control has no Mix of its own. Raised so a few slider steps already give a heavy effect.
+        // Default wet levels when the control has no Mix of its own.
         if (k == "bass") return .9f;
         if (k == "saturation") return .45f;
         if (k == "chorus") return .55f;
-        if (k == "echo") return .30f;
+        if (k == "echo") return .35f;
         if (k == "reverb") return .32f;
         if (k == "stereo") return .7f;
+        if (k == "spring") return .25f;
         return 1.f;
     }
 
@@ -295,7 +296,7 @@ struct FxChain::Impl {
         if (s.preset == "Plosive cleanup" || s.preset == "Thin radio") {
             const float f = s.preset == "Plosive cleanup" ? 130 + a * .6f : 300 + a * 1.2f;
             hp.resize(2); hp.s[0].set(T::HP, (float)fs, f, .54f); hp.s[1].set(T::HP, (float)fs, f, 1.3f);
-        } else { hp.resize(1); hp.s[0].set(T::HP, (float)fs, clampf(55 + a * .5f, 55, 90), .707f); }
+        } else { const float f = clampf(55 + a * .5f, 55, 90); hp.resize(2); hp.s[0].set(T::HP, (float)fs, f, .54f); hp.s[1].set(T::HP, (float)fs, f, 1.3f); }
     }
     struct Band { T t; float f, q, g; };
     void cfgEq(const Spec& s) {
@@ -343,7 +344,7 @@ struct FxChain::Impl {
         ds_band.resize(1); ds_band.s[0].set(T::BP, (float)fs, fc, q);
         // The detector listens to a narrow band whose level sits well below the full signal, so the threshold has to be low for anything to trigger.
         // Amount moves it from -18 dB (gentle, already audible) to -38 dB (strong), with the ratio rising 3 -> 10.
-        ds_comp.cfg((float)fs, -18 - a * .2f - (p == "Strong S control" ? 4.f : 0.f), 3 + a * .07f + (p == "Strong S control" ? 2.f : 0.f), 6, .001f, .06f, 0);
+        ds_comp.cfg((float)fs, -18 - a * .2f - (p == "Strong S control" ? 1.f : 0.f), 3 + a * .07f, 6, .001f, .06f, 0);
     }
     struct CS { float thr, ratio, knee, att, rel, mk; };
     void cfgComp(const Spec& s) {
@@ -387,9 +388,9 @@ struct FxChain::Impl {
         rvMain.setup(std::min(sp.t * (.7f + amt / 160.f), 6.f), sp.damp * .9f, sp.pre, lp, hp);
     }
     void cfgSpring(const Spec& s) {
-        float decay = 2.2f, dark = .35f; if (s.preset == "Dub tank") { decay = 3.2f; dark = .6f; } else if (s.preset == "Short spring") { decay = 1.1f; dark = .25f; }
+        float decay = 2.2f, dark = .35f; if (s.preset == "Dub tank") { decay = 3.8f; dark = .75f; } else if (s.preset == "Short spring") { decay = 1.1f; dark = .25f; }
         const float a = clampf(s.amount, 0, 100) / 100.f;
-        rvSpring.setup(decay * (.6f + .6f * a), .3f + dark * .6f, .004f, s.preset == "Dub tank" ? 3800.f : 6000.f, 300.f);
+        rvSpring.setup(decay * (.6f + .6f * a), .3f + dark * .6f, .004f, s.preset == "Dub tank" ? 2800.f : 6000.f, 300.f);
     }
     void cfgDist(const Spec& s) {
         const float a = clampf(s.amount, 0, 100) / 100.f;
@@ -624,7 +625,7 @@ void FxChain::processChunk(float* io, int32_t n) {
     }
     if (Spec* s = on(K_gate)) { Impl::Fade fd(d, K_gate, io, n);
         const Name& p = s->preset; const float a = s->amount;
-        const float thr = -62 + a * .42f + (p == "Room noise" ? 6.f : p == "Strong gate" ? 9.f : 0.f), ratio = p == "Strong gate" ? 3.2f : p == "Room noise" ? 2.f : 1.2f, floorDb = p == "Strong gate" ? -14.f : -12.f;
+        const float thr = -62 + a * .42f + (p == "Room noise" ? 6.f : p == "Strong gate" ? -4.f : 5.f), ratio = p == "Strong gate" ? 3.2f : p == "Room noise" ? 3.f : 1.7f, floorDb = p == "Strong gate" ? -14.f : p == "Room noise" ? -12.f : -8.f;
         if (a > 0) for (int32_t i = 0; i < n; i++) {
             const float lv = std::max(std::fabs(io[2 * i]), std::fabs(io[2 * i + 1]));
             // Fast attack (3 ms) so a word starts cleanly; slow release (120 ms) so word endings do not chatter.
@@ -684,17 +685,18 @@ void FxChain::processChunk(float* io, int32_t n) {
     }
     if (Spec* s = on(K_transient)) { Impl::Fade fd(d, K_transient, io, n);
         const Name& p = s->preset; const float a = clampf(s->amount / 100.f, 0, 1);
-        const float wA = (p == "Tight decay" ? .78f : p == "Soft attack" ? -.32f : 1.85f) * a, wS = (p == "Tight decay" ? -.12f : p == "Soft attack" ? .28f : .18f) * a;
+        const float wA = (p == "Tight decay" ? .5f : p == "Soft attack" ? -.9f : 1.1f) * a, wD = (p == "Tight decay" ? -1.8f : p == "Soft attack" ? .15f : 0.f) * a;
         if (d.ctr == 0) { d.trFast.set(T::LP, F, 65, .707f); d.trSlow.set(T::LP, F, 6, .707f); }
         for (int32_t i = 0; i < n; i++) {
             const float r = .5f * (std::fabs(io[2 * i]) + std::fabs(io[2 * i + 1])), fa = d.trFast.run(r, 0), sl = d.trSlow.run(r, 0);
-            const float g = clampf(1 + wA * fa + (wS - wA) * sl, .45f, 1.55f); io[2 * i] *= g; io[2 * i + 1] *= g;
+            const float atk = clampf((fa - sl) / (std::fabs(fa) + 1e-3f), 0, 1), dec = clampf((sl - fa) / (std::fabs(sl) + 1e-3f), 0, 1);
+            const float g = clampf(1 + wA * atk + wD * dec, .35f, 1.9f); io[2 * i] *= g; io[2 * i + 1] *= g;
         }
     }
     if (Spec* s = on(K_autowah)) { Impl::Fade fd(d, K_autowah, io, n);
         const Name& p = s->preset; const bool quack = p == "Quack", swell = p == "Gentle swell"; const float a = clampf(s->amount / 100.f, 0, 1);
         // Classic wah: a wide, medium-Q sweep that follows the playing. Quack: sharp, high-Q and fast, so each note snaps open. Gentle swell: low Q, slow bloom.
-        const float base = quack ? 650.f : swell ? 300.f : 300.f, range = (quack ? 2600.f : swell ? 900.f : 1500.f) * a, Q = quack ? 8.f : swell ? 1.4f : 2.5f, mk = swell ? 1.2f : quack ? 1.9f : 1.6f, m = s->mix;
+        const float base = quack ? 650.f : swell ? 300.f : 300.f, range = (quack ? 2600.f : swell ? 900.f : 1500.f) * a, Q = quack ? 8.f : swell ? 1.4f : 2.5f, mk = swell ? 2.2f : quack ? 6.f : 3.8f, m = s->mix;
         const float ek = 1.f - std::exp(-2 * PI * (quack ? 110.f : 25.f) / F);
         for (int32_t i = 0; i < n; i++) {
             const float lv = .5f * (std::fabs(io[2 * i]) + std::fabs(io[2 * i + 1])); d.awEnv += (lv - d.awEnv) * ek;
@@ -703,7 +705,7 @@ void FxChain::processChunk(float* io, int32_t n) {
         }
     }
     if (Spec* s = on(K_spring)) { Impl::Fade fd(d, K_spring, io, n);
-        const float m = s->mix, wet = m * 1.4f * REV_K * .6f;
+        const float m = s->mix, wet = m * 1.4f * REV_K * .6f * (.5f + s->amount / 110.f);   // Amount: how much spring, as well as how long
         for (int32_t i = 0; i < n; i++) {
             float oL, oR; d.rvSpring.run(.5f * (io[2 * i] + io[2 * i + 1]), oL, oR);
             io[2 * i] = io[2 * i] * (1 - m) + oL * wet; io[2 * i + 1] = io[2 * i + 1] * (1 - m) + oR * wet;
@@ -764,6 +766,7 @@ void FxChain::processChunk(float* io, int32_t n) {
                 d.echoL.push(in + d.fbHp.run(d.fbLp.run(dr, 0), 0) * fb); d.echoR.push(d.fbHp.run(d.fbLp.run(dl, 1), 1) * fb);
                 wl = dl; wr = dr;
             }
+            if (s->preset == "Right to left") std::swap(wl, wr);   // first repeat on the right
             io[2 * i] = l * dryE + wl * m; io[2 * i + 1] = r * dryE + wr * m;
         }
     }
@@ -919,7 +922,7 @@ void FxChain::processChunk(float* io, int32_t n) {
     for (int sk = 0; sk < 3; sk++) {
         const int key = K_sweepLow + sk;
         if (Spec* s = on(key)) { Impl::Fade fd(d, key, io, n);
-            const bool bp = sk == 1, slow = sk == 2; const float a = s->amount / 100.f, lfoHz = slow ? .12f : bp ? .5f : .3f, depthC = 700 + a * 1100, base = bp ? 1400.f : 2200.f, q = bp ? 3.2f : 2.2f, trim = bp ? 1.8f : .85f, m = s->mix;
+            const bool bp = sk == 1, slow = sk == 2; const float a = s->amount / 100.f, lfoHz = slow ? .12f : bp ? .5f : .3f, depthC = 700 + a * 1100, base = bp ? 1400.f : 2200.f, q = bp ? 3.2f : 2.2f, trim = bp ? 2.4f : .85f, m = s->mix;
             for (int32_t i = 0; i < n; i++) {
                 d.ph[11 + sk] += 2 * PI * lfoHz / F; if (d.ph[11 + sk] > 2 * PI) d.ph[11 + sk] -= 2 * PI;
                 if (((d.sampleClock + i) & 15) == 0) d.swF[sk].set(bp ? T::BP : T::LP, F, base * std::pow(2.f, depthC * std::sin(d.ph[11 + sk]) / 1200.f), q, 0.f, 16);
@@ -945,7 +948,7 @@ void FxChain::processChunk(float* io, int32_t n) {
     if (Spec* s = on(K_limiter)) { Impl::Fade fd(d, K_limiter, io, n);
         const bool firm = s->preset == "Firm ceiling";
         const float drive = dbToLin(std::min(4.f, std::max(0.f, (s->preset == "Loudness catch" ? 3.5f : firm ? 2.f : 0.f) + s->amount * .01f)));
-        const float clipK = 2.6f, clipN = 1.f / std::tanh(clipK);   // Firm ceiling: tanh soft clip; the harder the knee, the more edge the peaks get
+        const float clipK = 1.7f, clipN = 1.f / std::tanh(clipK);   // Firm ceiling: tanh soft clip; the harder the knee, the more edge the peaks get
         // 3 ms lookahead: the gain follows the incoming sample, and is applied to the sample from 3 ms earlier.
         for (int32_t i = 0; i < n; i++) {
             float l = io[2 * i] * drive, r = io[2 * i + 1] * drive;

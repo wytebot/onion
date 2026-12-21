@@ -31,7 +31,8 @@ public:
     void pause();
     void stop();
     void seek(double sec);
-    bool startRecord(const std::string& path, bool monitor);
+    /** Starts a take with the transport (and the beat) at [startSec], so a take can begin at the playhead and punch in over a lane. */
+    bool startRecord(const std::string& path, bool monitor, double startSec = 0.0);
     double stopRecord();                 // seconds written, or -1 on failure
     double calibrate();                  // blocking (~2 s): measured output+input round trip in ms, or -1 (needs speaker->mic path)
 
@@ -40,6 +41,7 @@ public:
     bool running();                      // also parks the output stream once playback has ended
     void setMetronome(bool on, int bpm) { if (mixer_) mixer_->setMetronome(on, bpm); }
     void setMonitor(bool on) { if (mixer_) mixer_->setMonitor(on); monitor_.store(on); }
+    void setMonitorVolume(float v) { if (mixer_) mixer_->setMonitorVolume(v); }
     /** Live monitoring with no take running: opens the mic only to feed the headphones (through the monitor effects). Blocking: call off the main thread. */
     bool startMonitor();
     void stopMonitor();
