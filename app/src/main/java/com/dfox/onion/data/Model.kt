@@ -60,7 +60,14 @@ val Track.effectiveVolume: Float get() = VolumeScale.effective(volume, clipVolum
  * The effects the audio engine, the offline render and the preview cache actually use. A beat never has effects: whatever is
  * stored on a beat (an old project, a paste) is ignored here, so it sounds the same as a beat with none.
  */
-val Track.audibleEffects: Map<String, EffectState> get() = if (kind == TrackKind.Beat) emptyMap() else effects
+val Track.audibleEffects: Map<String, EffectState> get() = if (RAW_VOCALS || kind == TrackKind.Beat) emptyMap() else effects
+
+/** Set true to make vocals play, monitor and export exactly as captured. Saved settings are kept either way. */
+const val RAW_VOCALS = false
+
+/** The file to play or export. In raw mode a processed vocal falls back to its untouched take, if that still exists. */
+val Track.playbackFile: String? get() =
+    if (RAW_VOCALS && kind != TrackKind.Beat) sourceFile?.takeIf { java.io.File(it).isFile } ?: audioFile else audioFile
 
 data class SavedSetting(
     val id: String = uid(),
