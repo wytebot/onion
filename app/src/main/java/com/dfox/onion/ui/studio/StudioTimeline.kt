@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -99,6 +100,9 @@ import kotlin.math.roundToInt
 
 val StudioPurple = Color(0xFFD27FDD)
 private val PlayheadWhite = Color.White
+
+/** The engine's latest reported position and the time it was seen, for the per-frame smoothing of the playhead. */
+private class PosClock { var pos = 0f; var at = 0L }
 private val InfoW = 104.dp
 private val RowH = 76.dp
 private val HandleInset = 8.dp
@@ -117,8 +121,12 @@ class ActiveDrag(val kind: DragKind, val base: Track, val downContentX: Float) {
     val trackId: String get() = base.id
 }
 
-/** The clip as it would look if the finger lifted now. Crop moves the start together with the trim, so audio stays in place. */
-fun previewTrack(d: ActiveDrag, scrollPx: Float, ppsPx: Float, snapSec: (Float) -> Float, canRestore: Boolean): Track {
+/**
+ * The clip as it would look if the finger lifted now. Crop moves the start together with the trim, so audio stays in place.
+ * A handle can be dragged back out as well as in: it stops exactly at the clip's full original length (nothing trimmed), so a trim is
+ * undone by dragging the knob back past the end of the audio, as well as by Undo.
+ */
+fun previewTrack(d: ActiveDrag, scrollPx: Float, ppsPx: Float, snapSec: (Float) -> Float, canRestore: Boolean = true): Track {
     val b = d.base
     val dxMs = (((d.viewX + scrollPx) - d.downContentX) / ppsPx * 1000f).toInt()
     val maxMs = (b.durationSec * 1000f).toInt()
@@ -253,6 +261,7 @@ fun StudioTimeline(
     var headDragging by remember { mutableStateOf(false) }   // the knob is being dragged
     var headViewX by remember { mutableFloatStateOf(0f) }    // the knob's x inside the track area (0 = the track-label edge, vwPx = the phone's right edge)
     var anchorPx by remember { mutableFloatStateOf(0f) }
+    var smoothSec by remember { mutableFloatStateOf(eng.positionSec) }   // per-frame position while playing or recording
     val scope = rememberCoroutineScope()
     val zoomNow by rememberUpdatedState(dpPerSec)
     val onZoomNow by rememberUpdatedState(onZoom)
@@ -263,10 +272,28 @@ fun StudioTimeline(
 
         // While playing or recording the tracks scroll under the playhead so it stays where it was; stopped, it just marks the spot.
         LaunchedEffect(live) { if (live) anchorPx = (eng.positionSec * ppsPx - hScroll.value).coerceIn(0f, vwPx) }
-        LaunchedEffect(eng.positionSec, live, ppsPx, vwPx) {
-            if (live) {
+        // Smooth playhead. The engine reports its position about 30 times a second with timer jitter, and the screen redraws at 60 Hz or more,
+        // so drawing the reported value directly steps and stutters. Instead the position is advanced by real time on every frame and nudged
+        // toward the engine's clock (snapping on a seek or loop). The scroll and the playhead both follow this one value in the same frame, so
+        // they can no longer disagree by a frame, which was the visible jitter.
+        val clock = remember { PosClock() }
+        LaunchedEffect(eng.positionSec) { clock.pos = eng.positionSec; clock.at = System.nanoTime() }
+        val enginePos by rememberUpdatedState(eng.positionSec)
+        LaunchedEffect(live, ppsPx, vwPx) {
+            if (!live) return@LaunchedEffect
+            smoothSec = enginePos
+            var last = 0L
+            while (true) {
+                val now = withFrameNanos { it }
+                val dt = if (last == 0L) 0f else (now - last) / 1_000_000_000f
+                last = now
+                val target = clock.pos + (now - clock.at) / 1_000_000_000f   // where the engine's clock says we are right now
+                var s = smoothSec + dt
+                val err = target - s
+                s = if (abs(err) > 0.3f) target else s + err * 0.12f          // far off = a seek or a loop: jump; otherwise ease in
+                smoothSec = max(0f, s)
                 val a = anchorPx.coerceIn(min(vwPx * .35f, with(density) { 140.dp.toPx() }), vwPx * .6f)
-                hScroll.scrollTo(max(0f, eng.positionSec * ppsPx - a).toInt())
+                hScroll.scrollTo(max(0f, smoothSec * ppsPx - a).toInt())
             }
         }
         // Zooming keeps the playhead where it is on screen.
@@ -375,23 +402,26 @@ fun StudioTimeline(
                 val lanes = remember(ordered) { ordered.groupBy { it.lane }.values.toList() }
                 val liveAt = lanes.indexOfLast { it.first().kind != TrackKind.Beat } + 1
                 lanes.forEachIndexed { i, parts ->
-                    if (i == liveAt && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom) { eng.positionSec }
+                    if (i == liveAt && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom) { if (live) smoothSec else eng.positionSec }
                     TrackRow(
                         parts = parts, m = m, widthDp = widthDp,
                         active = drag, setDrag = { drag = it }, actions = actions,
                     )
                 }
-                if (liveAt >= lanes.size && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom) { eng.positionSec }
+                if (liveAt >= lanes.size && eng.recording) LiveRow(m, widthDp, livePeaks, recordFrom) { if (live) smoothSec else eng.positionSec }
                 Spacer(Modifier.height(24.dp))
             }
         }
 
         // Playhead: a white line with a knob. Only the knob takes touches, so clips under the line stay tappable.
-        val headSec = headOverride ?: eng.positionSec
         val knobW = 40.dp
         Box(
             Modifier
-                .offset { IntOffset((infoPx + (headSec * ppsPx - hScroll.value).coerceIn(0f, vwPx) - knobW.toPx() / 2f).roundToInt(), 0) }
+                .offset {
+                    // Read here, in the layout phase: the playhead moves every frame without recomposing the whole timeline.
+                    val headSec = headOverride ?: if (live) smoothSec else eng.positionSec
+                    IntOffset((infoPx + (headSec * ppsPx - hScroll.value).coerceIn(0f, vwPx) - knobW.toPx() / 2f).roundToInt(), 0)
+                }
                 .width(knobW).fillMaxHeight()
         ) {
             Box(Modifier.align(Alignment.TopCenter).padding(top = 9.dp).width(2.dp).fillMaxHeight().background(PlayheadWhite))
@@ -555,7 +585,9 @@ private fun LiveRow(m: Metrics, widthDp: Float, peaks: LivePeaks, recordFrom: Fl
                     val j = (((x - x0 + step) / m.ppsPx) / secPerPeak).toInt().coerceIn(i, peaks.size - 1)
                     var pk = 0f
                     for (k in i..j) if (peaks[k] > pk) pk = peaks[k]
-                    val bh = (min(1f, pk * 2.6f) * (h - 22.dp.toPx())).coerceAtLeast(dot)
+                    // pk is already on the meter's dB scale. Squaring keeps room noise small and lets the voice rise and fall; a gain here
+                    // flattened everything above a whisper to full height.
+                    val bh = (min(1f, pk * pk * 1.3f) * (h - 22.dp.toPx())).coerceAtLeast(dot)
                     drawRect(Color(0xFFFF3B30), Offset(x, mid - bh / 2f), Size(step * .68f, bh))
                     x += step
                 }
@@ -638,28 +670,28 @@ private fun TrackRow(
  * Pan the timeline from a lane. A horizontal drag moves the whole timeline, from anywhere on the lane, clip or empty.
  * A vertical drag is left alone, so the track list still scrolls up and down. The first movement decides which it is.
  */
+@Suppress("UNUSED_PARAMETER")
 private suspend fun AwaitPointerEventScope.panTimeline(
     pointerId: PointerId, x0: Float, y0: Float, slopPx: Float, hScroll: ScrollState,
 ) {
-    var lastX = x0
-    var lastY = y0
+    // Movement comes from positionChange(), never from subtracting positions saved on earlier events. A lane lives inside the content it
+    // scrolls, so its local coordinates shift every time the scroll moves; a saved position is then in a different frame from the next one,
+    // each scroll step leaked into the following delta, and the timeline alternated between moving and stalling (worse the faster the swipe).
+    // positionChange() compares both positions in the same coordinate frame.
     var sx = 0f
     var sy = 0f
     var mode = 0            // 0 undecided, 1 horizontal (we take it), -1 vertical (leave it to the list)
     drag(pointerId) { ch ->
-        val dx = ch.position.x - lastX
-        val dy = ch.position.y - lastY
-        lastX = ch.position.x
-        lastY = ch.position.y
+        val d = ch.positionChange()
         if (mode == 0) {
-            sx += dx; sy += dy
+            sx += d.x; sy += d.y
             if (abs(sx) > slopPx || abs(sy) > slopPx) {
                 mode = if (abs(sx) > abs(sy)) 1 else -1
                 if (mode == 1) { ch.consume(); hScroll.dispatchRawDelta(-sx) }   // include the movement made before the decision
             }
         } else if (mode == 1) {
             ch.consume()
-            hScroll.dispatchRawDelta(-dx)
+            hScroll.dispatchRawDelta(-d.x)
         }
     }
 }
@@ -732,7 +764,15 @@ private fun Lane(
                         val l = p.offsetMs / 1000f * c.ppsPx
                         return l to l + windowMs(p) / 1000f * c.ppsPx
                     }
-                    val hit = ps.firstOrNull { p -> val (l, r) = spanOf(p); x0 >= l && x0 <= r }
+                    // Split pieces sit edge to edge, so one touch can be on two clips' edges. The selected clip's knob wins: it is the one showing them.
+                    val handleSlop = min(slop, 20.dp.toPx())
+                    val selHit = ps.firstOrNull { p ->
+                        if (p.id != c.selectedId || p.audioFile == null || c.live || c.cropMode) return@firstOrNull false
+                        val (l, r) = spanOf(p)
+                        r > l && (abs(x0 - max(l, HandleInset.toPx())) <= handleSlop || abs(x0 - r) <= handleSlop)
+                    }
+                    val hit = selHit
+                        ?: ps.firstOrNull { p -> val (l, r) = spanOf(p); x0 >= l && x0 <= r }
                         ?: ps.firstOrNull { p -> val (l, r) = spanOf(p); x0 >= l - slop && x0 <= r + slop }
                     val tr = hit ?: ps.first()
                     val left = tr.offsetMs / 1000f * c.ppsPx
@@ -748,7 +788,7 @@ private fun Lane(
                         else -> null
                     }
                     fun commit(a: ActiveDrag) {
-                        val fin = previewTrack(a, c.hScroll.value.toFloat(), c.ppsPx, c::snapSec, c.cropMode)
+                        val fin = previewTrack(a, c.hScroll.value.toFloat(), c.ppsPx, c::snapSec)
                         setDragRef(null)
                         if (!a.moved) {
                         if (a.kind == DragKind.Lift) act.onClipMark(tr)     // long press without moving: mark for merge
@@ -846,7 +886,7 @@ private fun Lane(
         parts.forEach { p ->
             key(p.id) {
                 val dd = active?.takeIf { it.trackId == p.id }
-                val eff = if (dd != null) previewTrack(dd, m.hScroll.value.toFloat(), m.ppsPx, m::snapSec, m.cropMode) else p
+                val eff = if (dd != null) previewTrack(dd, m.hScroll.value.toFloat(), m.ppsPx, m::snapSec) else p
                 LanePiece(p, eff, dd, m.selectedId == p.id, color, m)
             }
         }

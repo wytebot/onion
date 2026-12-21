@@ -1,5 +1,6 @@
 package com.dfox.onion.ui.studio
 
+import com.dfox.onion.ui.components.MonitorVolumeSlider
 import com.dfox.onion.data.VolumeScale
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -218,6 +219,7 @@ fun MixerCard(
     tracks: List<Track>, selectedId: String?, monitorOn: Boolean, recording: Boolean, level: Float,
     onMonitor: () -> Unit, onSelect: (String) -> Unit, onBeginEdit: () -> Unit, onVolume: (String, Float) -> Unit,
     onSolo: (String) -> Unit,
+    monitorVolume: Float, onMonitorVolume: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -243,6 +245,7 @@ fun MixerCard(
                 Box(Modifier.fillMaxWidth(level.coerceIn(0f, 1f)).height(4.dp).background(C.Ok))
             }
         }
+        MonitorVolumeSlider(monitorVolume, onMonitorVolume)
         HorizontalDivider(color = Color(0xFF26262B))
         if (tracks.isEmpty()) {
             Text("Record a vocal and it gets its own fader here.", color = C.Text3, fontSize = 12.sp)
@@ -349,13 +352,13 @@ fun StrengthSheet(
 }
 
 /**
- * Strength card for one Auto tool, opened from its dock icon. The render tools apply the strength when [onApply] is tapped (a new take is
- * rendered); Auto Fade follows the slider live through [onChange].
+ * Strength card for one Auto tool, opened from its dock icon. The render tools apply the strength when the slider is let go (a new take is
+ * rendered through [onApply]); Auto Fade follows the slider live through [onChange].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AutoStrengthSheet(
-    tool: AutoTool, trackName: String, strength: Int,
+    tool: AutoTool, trackName: String, strength: Int, busy: Boolean,
     onChange: (Int) -> Unit, onBegin: () -> Unit, onApply: (Int) -> Unit, onRemove: () -> Unit, onMore: () -> Unit, onDismiss: () -> Unit,
 ) {
     var value by remember(tool.key) { mutableStateOf(strength) }
@@ -375,17 +378,18 @@ fun AutoStrengthSheet(
                     value = v.roundToInt()
                     if (!tool.renders) { if (!dragging) { dragging = true; onBegin() }; onChange(value) }
                 },
-                valueRange = 0f..100f, colors = studioSliderColors(),
+                valueRange = 0f..100f, colors = studioSliderColors(), enabled = !busy,
+                onValueChangeFinished = { dragging = false; if (tool.renders && value != strength) onApply(value) },
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onRemove, Modifier.weight(1f).heightIn(min = 46.dp), border = BorderStroke(1.dp, C.BorderStrong)) { Text("Remove", color = C.Text) }
                 OutlinedButton(onMore, Modifier.weight(1f).heightIn(min = 46.dp), border = BorderStroke(1.dp, C.BorderStrong)) { Text("All effects", color = C.Text) }
             }
             androidx.compose.material3.Button(
-                onClick = { if (tool.renders && value != strength) onApply(value); onDismiss() },
+                onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = C.AccentInk, contentColor = Color.White),
-            ) { Text(if (tool.renders && value != strength) "Apply ${tool.name}" else "Done", fontWeight = FontWeight.SemiBold) }
+            ) { Text("Done", fontWeight = FontWeight.SemiBold) }
         }
     }
 }

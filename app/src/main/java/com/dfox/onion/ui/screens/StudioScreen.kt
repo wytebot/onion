@@ -122,14 +122,21 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
         ?: p.tracks.firstOrNull { it.kind == TrackKind.Vocal && it.audioFile != null }
     val hasTracks = p.tracks.any { it.audioFile != null }
 
-    // Live waveform while recording: the input level sampled about 30 times a second, drawn from where the take started.
+    // Live waveform while recording, drawn from where the take started. The number of samples follows the engine's clock, not a
+    // timer: a delay() loop runs a little slow each turn, which left the wave trailing further behind the playhead the longer a take ran.
     val livePeaks = remember { LivePeaks() }
     var recordFrom by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(eng.recording) {
         livePeaks.clear()
         if (eng.recording) {
-            recordFrom = vm.engineState.value.positionSec
-            while (true) { livePeaks.add(vm.engineState.value.inputLevel); delay(33) }
+            recordFrom = vm.recordStartSec   // exactly where the take began (the playhead), not whatever the position has reached by now
+            var added = 0
+            while (true) {
+                val now = vm.engineState.value
+                val due = ((now.positionSec - recordFrom) / LivePeaks.BASE_SEC).toInt()
+                while (added < due) { livePeaks.add(now.inputLevel); added++ }
+                delay(16)
+            }
         }
     }
     // Scrolling the timeline dismisses the clip menu, like the web build.
@@ -260,6 +267,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                         onMonitor = { vm.toggleMonitor() }, onSelect = { vm.selectTrack(it) },
                         onBeginEdit = { vm.beginClipEditHistory(id) }, onVolume = { tid, v -> vm.setVolumeLive(id, tid, v) },
                         onSolo = { vm.toggleSolo(id, it) },
+                        monitorVolume = ui.monitorVolume, onMonitorVolume = { vm.setMonitorVolume(it) },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                     )
                 }
@@ -284,7 +292,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
 
             StudioDock(
                 // The FX page edits the selected track, or the first track when none is selected; the dock shows the same track's effects.
-                effects = (p.tracks.firstOrNull { it.id == ui.armedTrackId } ?: cur ?: p.tracks.firstOrNull())?.let { t -> dockItemsFor(t, t.voiceUi()) } ?: emptyList(),
+                effects = (p.tracks.firstOrNull { it.id == ui.armedTrackId } ?: cur ?: p.tracks.firstOrNull())?.let { t -> dockItemsFor(t, t.voiceUi(), ui.pendingAuto?.takeIf { it.trackId == t.id }?.key) } ?: emptyList(),
                 monitorOn = ui.monitorOn, recording = eng.recording, hasTracks = hasTracks,
                 onChip = { key -> if (key == null) onFx() else if (key.startsWith(AUTO_SHEET_PREFIX)) autoSheetKey = key.removePrefix(AUTO_SHEET_PREFIX) else fxSheetKey = key },
                 onAddFx = {
@@ -417,12 +425,13 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     autoSheetKey?.let { key ->
         val t = cur ?: p.tracks.firstOrNull()
         val tool = autoTool(key)
-        val now = t?.let { autoStrengthOf(it, key) }
+        val now = t?.let { tr -> ui.pendingAuto?.takeIf { it.trackId == tr.id && it.key == key }?.strength ?: autoStrengthOf(tr, key) }
         if (t != null && tool != null && now != null) {
             AutoStrengthSheet(
                 tool = tool, trackName = t.name, strength = now,
                 onChange = { vm.setAutoFade(id, t.id, it, history = false) },
                 onBegin = { vm.beginClipEditHistory(id) },
+                busy = ui.vocalBusy != null,
                 onApply = { vm.applyAuto(id, t.id, key, it) },
                 onRemove = { vm.removeAuto(id, t.id, key); autoSheetKey = null },
                 onMore = { autoSheetKey = null; onFx() },
@@ -569,7 +578,7 @@ private val DOCK_CARDS: List<PhoneProCard> =
     FX_SECTIONS.flatMap { it.chips }.mapNotNull { (it.act as? FxAct.Card)?.card }
 
 /** What the dock shows for a track: the cards that are on (by their own names), the voice chips, then any other effect that is on (by its preset name). */
-private fun dockItemsFor(t: Track, voice: VoiceUi?): List<DockItem> {
+private fun dockItemsFor(t: Track, voice: VoiceUi?, pendingKey: String?): List<DockItem> {
     val out = ArrayList<DockItem>()
     val claimed = HashSet<String>()
     for (c in DOCK_CARDS) {
@@ -582,7 +591,7 @@ private fun dockItemsFor(t: Track, voice: VoiceUi?): List<DockItem> {
     voice?.tuneLabel?.let { out += DockItem(it, null, fxIcon("pitch")) }
     voice?.shiftLabel?.let { out += DockItem(it, null, fxIcon("pitch")) }
     // The FX page's Auto tools that are on for this take; each opens its own strength sheet.
-    for (tool in AUTO_TOOLS) if (autoStrengthOf(t, tool.key) != null) out += DockItem(tool.name, AUTO_SHEET_PREFIX + tool.key, autoIcon(tool.key))
+    for (tool in AUTO_TOOLS) if (tool.key == pendingKey || autoStrengthOf(t, tool.key) != null) out += DockItem(tool.name, AUTO_SHEET_PREFIX + tool.key, autoIcon(tool.key))
     for (d in EFFECTS) {
         val st = t.effects[d.key]
         if (st?.enabled == true && d.key !in claimed) out += DockItem(if (d.key == "autopan" && st.preset?.startsWith(AUTOPAN_PREFIX) == true) "Panning" else st.preset ?: d.name, d.key, fxIcon(d.key))

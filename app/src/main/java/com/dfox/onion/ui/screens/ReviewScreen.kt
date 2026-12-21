@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dfox.onion.OnionViewModel
 import com.dfox.onion.export.JobState
@@ -39,6 +41,16 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
     val p = ui.projects.firstOrNull { it.id == id }
     if (p == null) { LaunchedEffect(Unit) { onBack() }; return }
     var name by remember(p.id) { mutableStateOf(p.name) }
+    // Preview player: poll the position for the seek bar while it plays.
+    var position by remember { mutableIntStateOf(0) }
+    var duration by remember { mutableIntStateOf(0) }
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(ui.previewPlaying) {
+        while (true) {
+            if (scrubbing == null) { position = vm.previewPositionMs(); duration = vm.previewDurationMs() }
+            delay(if (ui.previewPlaying) 150L else 400L)
+        }
+    }
     var format by remember { mutableStateOf("wav") }
     val formats = remember { buildList { add("wav" to "WAV (lossless)"); add("m4a" to "M4A (AAC)"); if (Mp3Encoder.available) add("mp3" to "MP3 (192 kbps)") } }
     // Background exports post a notice when they finish. Android 13+ asks before an app can post, so ask on the first export.
@@ -58,6 +70,33 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
         Box(Modifier.padding(16.dp).fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(20.dp)).background(C.Surface2), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.MusicNote, null, tint = C.Accent, modifier = Modifier.size(56.dp))
         }
+        // Listen to the mix before exporting: the same offline render the export uses. Preview is free.
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            val total = duration.coerceAtLeast(1)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(52.dp).clip(CircleShape).background(C.Accent).clickable(enabled = !ui.previewRendering) { vm.togglePreview(id) }, contentAlignment = Alignment.Center) {
+                    if (ui.previewRendering) CircularProgressIndicator(Modifier.size(24.dp), color = androidx.compose.ui.graphics.Color.White, strokeWidth = 2.5.dp)
+                    else Icon(if (ui.previewPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (ui.previewPlaying) "Pause preview" else "Play preview", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(30.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Slider(
+                        value = (scrubbing ?: (position.toFloat() / total)).coerceIn(0f, 1f),
+                        onValueChange = { scrubbing = it },
+                        onValueChangeFinished = {
+                            scrubbing?.let { f -> vm.seekPreview((f * total).toInt()); position = (f * total).toInt() }
+                            scrubbing = null
+                        },
+                        enabled = duration > 0,
+                        colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.AccentInk, inactiveTrackColor = C.Surface3),
+                    )
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(fmtTime(((scrubbing?.times(total)) ?: position.toFloat()) / 1000f), color = C.Text2, fontSize = 12.sp)
+                        Text(if (ui.previewRendering) "Preparing preview…" else if (duration > 0) fmtTime(duration / 1000f) else fmtTime(p.lengthSec), color = C.Text2, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         OutlinedTextField(name, { name = it.take(128); vm.rename(id, name) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true,
             label = { Text("Track title") }, supportingText = { Text("${name.length}/128") })
         WaveformStrip(p.id, C.Accent, Modifier.fillMaxWidth().height(64.dp).padding(16.dp, 8.dp))
