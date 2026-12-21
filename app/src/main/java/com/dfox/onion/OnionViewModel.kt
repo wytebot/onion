@@ -92,6 +92,8 @@ data class UiState(
     /** Progress text while a vocal job (polish, choir) runs, else null. */
     /** The Auto tool being rendered right now, so the card and the dock show it before the render finishes. */
     val pendingAuto: PendingAuto? = null,
+    /** Desired Auto Tool states queued while another offline vocal render is finishing. */
+    val pendingAutos: List<PendingAuto> = emptyList(),
     val vocalBusy: String? = null,
     /** 0..1 while the running vocal job can report it; null = indeterminate. */
     val vocalProgress: Float? = null,
@@ -474,7 +476,18 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         commit(p); return p.id
     }
     fun rename(id: String, name: String) = edit(id) { it.copy(name = name.trim().take(128).ifEmpty { it.name }) }
-    fun duplicate(id: String) = project(id)?.let { commit(it.copy(id = uid(), name = "${it.name} copy", finished = false, mixFile = null)) }
+    fun duplicate(id: String) {
+        val src = project(id) ?: return
+        val copy = src.copy(id = uid(), name = "${src.name} copy", finished = false, mixFile = null)
+        viewModelScope.launch {
+            try {
+                commit(store.withOwnAudio(copy, src.id))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                notify("Couldn't duplicate the project: check free storage")
+            }
+        }
+    }
     fun delete(id: String) {
         saveJobs.remove(id)?.cancel()
         dirty.remove(id)
@@ -588,11 +601,20 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: "Imported audio"
                 _ui.update { it.copy(processingDetail = name) }
                 val dest = File(store.audioDir(pid), "import-${System.currentTimeMillis()}.wav")
-                withContext(Dispatchers.IO) { runCatching { AudioImporter.toWav(ctx, uri, dest) { f -> _ui.update { if (it.processing == null) it else it.copy(processingDetail = "$name · ${(f * 100).toInt()}%") } } } }
-                    .onSuccess { dur ->
-                        addTrack(pid, name, if (asBeat) TrackKind.Beat else TrackKind.Vocal, dur, dest.absolutePath)
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        AudioImporter.toWav(ctx, uri, dest) { fraction ->
+                            val percent = (fraction * 100f).toInt().coerceIn(0, 99)
+                            _ui.update { state -> if (state.processing == null) state else state.copy(processingDetail = "$name · decoding $percent%") }
+                        }
                     }
-                    .onFailure { dest.delete(); notify("Couldn't read that audio file") }
+                }.onSuccess { dur ->
+                    _ui.update { state -> if (state.processing == null) state else state.copy(processingDetail = "$name · adding to timeline…") }
+                    addTrack(pid, name, if (asBeat) TrackKind.Beat else TrackKind.Vocal, dur, dest.absolutePath)
+                }.onFailure { error ->
+                    dest.delete()
+                    notify(error.message?.takeIf { it.isNotBlank() }?.let { "Couldn't import audio: $it" } ?: "Couldn't read that audio file")
+                }
             } finally {
                 hideProcessing()
             }
@@ -671,6 +693,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             laneId = lane, colorIndex = target.colorIndex, volume = target.volume, pan = target.pan, muted = target.muted, solo = target.solo,
             effects = target.effects, automationEnabled = target.automationEnabled,
             automationStartVolume = target.automationStartVolume, automationEndVolume = target.automationEndVolume,
+            premiumUses = (t.premiumUses - t.premiumUses.laneRows().toSet() + target.premiumUses.laneRows()).distinctBy { it.id },
         )
         // Overwrite: whatever the pasted clip covers in this lane is cut away (trimmed, split or removed).
         val pastedLen = ClipOverwrite.visibleLenMs(copy)
@@ -805,8 +828,11 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 audioFile = out.absolutePath, sourceFile = null, durationSec = len,
                 offsetMs = startMs, trimStartMs = startMs, trimEndMs = (durMs - endMs).coerceAtLeast(0),
                 fadeInMs = 0, fadeOutMs = 0, clipVolume = 1f, createdAt = System.currentTimeMillis(),
-                premiumUses = (a0.premiumUses + b0.premiumUses).distinctBy { it.id },
             )
+            val used = a0.premiumUses + b0.premiumUses
+            // Audio renders are now part of the merged file; lane settings stay live only for a same-lane merge.
+            val rows = if (sameLane) used.laneRows() + (used - used.laneRows().toSet()).baked() else used.baked()
+            merged = merged.copy(premiumUses = rows.distinctBy { it.id })
             if (!sameLane) merged = merged.copy(volume = 1f, pan = 0f, muted = false, solo = false, effects = emptyMap(),
                 automationEnabled = false, automationStartVolume = 1f, automationEndVolume = 1f)
             edit(pid, touch = true) { cur ->
@@ -832,11 +858,14 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- effects ----------
     fun toggleEffect(pid: String, tid: String, key: String) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
-        t.copy(effects = t.effects + (key to cur.copy(enabled = !cur.enabled)))
+        val enabled = !cur.enabled
+        val out = t.copy(effects = t.effects + (key to cur.copy(enabled = enabled)))
+        if (enabled && fxDef(key).pro && out.premiumUses.none { it.id == "effect:$key" }) out.withPremium("effect:$key", fxDef(key).name, PremiumKind.Effect) else out
     }
     fun setEffectAmount(pid: String, tid: String, key: String, amount: Int) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
-        t.copy(effects = t.effects + (key to cur.copy(enabled = true, amount = amount.coerceIn(0, 100))))   // the preset stays selected: it decides the character, Amount only its strength
+        val out = t.copy(effects = t.effects + (key to cur.copy(enabled = true, amount = amount.coerceIn(0, 100))))   // the preset stays selected: it decides the character, Amount only its strength
+        if (fxDef(key).pro && out.premiumUses.none { it.id == "effect:$key" }) out.withPremium("effect:$key", fxDef(key).name, PremiumKind.Effect) else out
     }
     /** Live strength while a slider drags: no undo step per tick (see beginClipEditHistory). */
     fun setEffectAmountLive(pid: String, tid: String, key: String, amount: Int) {
@@ -845,17 +874,21 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         commit(p.copy(tracks = p.tracks.map { t ->
             if (t.lane != lane) t else {
                 val cur = t.effects[key] ?: EffectState()
-                t.copy(effects = t.effects + (key to cur.copy(enabled = true, amount = amount.coerceIn(0, 100))))
+                val out = t.copy(effects = t.effects + (key to cur.copy(enabled = true, amount = amount.coerceIn(0, 100))))
+                val def = fxDef(key)
+                if (def.pro && out.premiumUses.none { it.id == "effect:$key" }) out.withPremium("effect:$key", def.name, PremiumKind.Effect) else out
             }
         }), touch = false, recordHistory = false)
     }
     fun applyPreset(pid: String, tid: String, key: String, preset: String) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
-        t.copy(effects = t.effects + (key to cur.copy(enabled = true, preset = preset, amount = (PRESET_AMOUNT[preset] ?: cur.amount).coerceIn(0, 100))))
+        val out = t.copy(effects = t.effects + (key to cur.copy(enabled = true, preset = preset, amount = (PRESET_AMOUNT[preset] ?: cur.amount).coerceIn(0, 100))))
+        if (fxDef(key).pro && out.premiumUses.none { it.id == "effect:$key" }) out.withPremium("effect:$key", fxDef(key).name, PremiumKind.Effect) else out
     }
     fun setEffectMix(pid: String, tid: String, key: String, mix: Int) = editLane(pid, tid) { t ->
         val cur = t.effects[key] ?: EffectState()
-        t.copy(effects = t.effects + (key to cur.copy(enabled = true, mix = mix.coerceIn(0, 100))))
+        val out = t.copy(effects = t.effects + (key to cur.copy(enabled = true, mix = mix.coerceIn(0, 100))))
+        if (fxDef(key).pro && out.premiumUses.none { it.id == "effect:$key" }) out.withPremium("effect:$key", fxDef(key).name, PremiumKind.Effect) else out
     }
     fun applyPhoneProCard(pid: String, tid: String, card: PhoneProCard, pro: Boolean = true) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
@@ -1082,13 +1115,13 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 val lane = target.lane
                 if (target.audioFile == null) {
                     p.copy(tracks = p.tracks.filterNot { it.lane == lane && it.id != target.id }.map {
-                        if (it.id == target.id) it.copy(laneId = null, audioFile = file, durationSec = take.durationSec, offsetMs = startMs, sourceFile = null, render = null, autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList()) else it
+                        if (it.id == target.id) it.copy(laneId = null, audioFile = file, durationSec = take.durationSec, offsetMs = startMs, sourceFile = null, render = null, autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = it.premiumUses.laneRows()) else it
                     })
                 } else {
                     // The new clip carries the lane's settings (fader, pan, effects) but none of the old clip's edits or render.
                     val clip = target.copy(
                         id = uid(), laneId = lane, audioFile = file, durationSec = take.durationSec, offsetMs = startMs, sourceFile = null, render = null,
-                        autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList(), clipVolume = 1f,
+                        autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = target.premiumUses.laneRows(), clipVolume = 1f,
                         createdAt = System.currentTimeMillis(),
                     )
                     placedId = clip.id
@@ -1423,6 +1456,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- vocal polish & choir ----------
     @Volatile private var vocalCancelRequested = false
+    private val queuedAutoActions = mutableListOf<PendingAuto>()
 
     /** Stops the running vocal job. Denoise / Auto Clean abort within ~50 ms; other stages finish, and their output is discarded. The original take is kept. */
     fun cancelVocal() {
@@ -1449,6 +1483,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         poller.cancel()
         NativeBridge.nVocalCancel(false)
         _ui.update { it.copy(vocalBusy = null, vocalProgress = null, pendingAuto = null) }
+        drainQueuedAutoAction()
     }
 
     /** Replaces a vocal take with its polished version (noise clean-up, tone, parallel compression, warmth, width, soft ceiling). Always starts from the untouched take, so polishing twice never stacks. */
@@ -1464,7 +1499,6 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             val ok = withContext(Dispatchers.Default) { NativeBridge.nVocal(base.absolutePath, dst.absolutePath, 0, "", "", clean, power, width, 0, 0, false) }
             if (!ok) { dst.delete(); endVocalJob(poller); notify(if (vocalCancelRequested) "Polish cancelled · original kept" else "Polish failed on this take"); return@launch }
             val dur = OnionArchive.wavDurationSec(dst) ?: t.durationSec
-            if (current != base && !usedByOtherLane(pid, tid, current)) current.delete()
             editLane(pid, tid) { it.copy(audioFile = dst.absolutePath, sourceFile = base.absolutePath, durationSec = dur, render = null) }
             endVocalJob(poller)
             ack("Vocal polished")
@@ -1502,7 +1536,6 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val duration = OnionArchive.wavDurationSec(dst) ?: t.durationSec
-            if (current != original && current != fromBase && !usedByOtherLane(pid, tid, current)) current.delete()
             editLane(pid, tid) { tr ->
                 val moved = tr.copy(audioFile = dst.absolutePath, sourceFile = original.absolutePath, durationSec = duration)
                 var out = finish(moved, dst)
@@ -1548,13 +1581,6 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** True when a clip in another lane (a duplicate) still plays or renders from [f], so it must not be deleted. */
-    private fun usedByOtherLane(pid: String, tid: String, f: File): Boolean {
-        val p = project(pid) ?: return false
-        val lane = p.tracks.firstOrNull { it.id == tid }?.lane
-        val path = f.absolutePath
-        return p.tracks.any { it.lane != lane && (it.audioFile == path || it.sourceFile == path || it.render?.base == path || it.render?.last == path) }
-    }
 
     /** The pipeline's source take, and the pipeline itself when it still describes the audio. Otherwise a new pipeline starts at the take as it is now. */
     private fun pipelineStart(t: Track): Pair<File, TrackRender?>? {
@@ -1633,8 +1659,35 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private fun withoutAutoCleanEffects(tr: Track): Track =
         tr.copy(effects = tr.effects.mapValues { (k, e) -> if (autoCleanPresets[k] != null && e.preset == autoCleanPresets[k]) e.copy(enabled = false) else e })
 
+    /** Keep switch changes responsive while a render is running; coalesce repeated taps on the same tool. */
+    private fun queueAutoAction(tid: String, key: String, strength: Int) {
+        synchronized(queuedAutoActions) {
+            queuedAutoActions.removeAll { it.trackId == tid && it.key == key }
+            queuedAutoActions.add(PendingAuto(tid, key, strength))
+            _ui.update { state -> state.copy(pendingAutos = state.pendingAutos.filterNot { it.trackId == tid && it.key == key } + PendingAuto(tid, key, strength)) }
+        }
+    }
+
+    /** Start the next queued action only after the current native render has released the audio engine. */
+    private fun drainQueuedAutoAction() {
+        if (_ui.value.vocalBusy != null || engine.state.value.recording || engine.state.value.playing) return
+        val next = synchronized(queuedAutoActions) {
+            if (queuedAutoActions.isEmpty()) {
+                _ui.update { it.copy(pendingAutos = emptyList()) }
+                null
+            } else queuedAutoActions.removeAt(0)
+        } ?: return
+        val p = projectForTrack(next.trackId) ?: run { drainQueuedAutoAction(); return }
+        if (next.strength <= 0) removeAuto(p, next.trackId, next.key)
+        else applyAuto(p, next.trackId, next.key, next.strength)
+    }
+
+    private fun projectForTrack(trackId: String): String? = _ui.value.projects.firstOrNull { p -> p.tracks.any { it.id == trackId } }?.id
+
     /** Applies an auto tool at [strength] 0..100 (0 takes it off). Applying a tool again with a new strength re-renders the pipeline. */
     fun applyAuto(pid: String, tid: String, key: String, strength: Int) {
+        if (_ui.value.vocalBusy != null) { queueAutoAction(tid, key, strength); return }
+
         val tool = autoTool(key) ?: return
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
         if (t.audioFile == null || t.kind == TrackKind.Beat) { notify("Select a recorded vocal first"); return }
@@ -1661,6 +1714,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Takes an auto tool off. A render tool re-renders the rest of the pipeline; with nothing left it puts the take back as it was. */
     fun removeAuto(pid: String, tid: String, key: String) {
+        if (_ui.value.vocalBusy != null) { queueAutoAction(tid, key, 0); return }
         val tool = autoTool(key) ?: return
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
         if (!tool.renders) {
@@ -1680,7 +1734,6 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (_ui.value.vocalBusy != null || engine.state.value.recording || engine.state.value.playing) { notify("Stop recording or playback before processing"); return }
-        val current = t.audioFile?.let(::File)
         editLane(pid, tid) { tr ->
             val back = tr.copy(
                 audioFile = base.absolutePath, durationSec = OnionArchive.wavDurationSec(base) ?: tr.durationSec,
@@ -1689,16 +1742,13 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             )
             if (key == "autoClean") withoutAutoCleanEffects(back) else back
         }
-        if (current != null && current != base && !usedByOtherLane(pid, tid, current)) current.delete()
         notify("${tool.name} off")
     }
 
     fun revertPolish(pid: String, tid: String) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
         val orig = t.sourceFile?.let(::File)?.takeIf { it.isFile } ?: return
-        val polished = t.audioFile?.let(::File)
         editLane(pid, tid) { it.copy(audioFile = orig.absolutePath, sourceFile = null, render = null, durationSec = OnionArchive.wavDurationSec(orig) ?: it.durationSec) }
-        if (polished != null && polished != orig) polished.delete()
         ack("Original take restored")
     }
 
