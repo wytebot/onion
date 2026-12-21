@@ -30,6 +30,30 @@ class ProjectStore(private val context: Context) {
         AtomicFile.write(File(dir, "${p.id}.json"), projectTo(p).toString().toByteArray(Charsets.UTF_8))
     }
 
+    /** Copies the audio [copy] uses out of project [fromId]'s folder, so deleting or cleaning one project can't break the other. */
+    suspend fun withOwnAudio(copy: Project, fromId: String): Project = withContext(Dispatchers.IO) {
+        val from = audioDir(fromId)
+        val to = audioDir(copy.id)
+        fun own(path: String): String {
+            val f = File(path)
+            if (f.parentFile?.absolutePath != from.absolutePath || !f.isFile) return path
+            val d = File(to, f.name)
+            if (!d.isFile) f.copyTo(d)
+            return d.absolutePath
+        }
+        try {
+            copy.copy(tracks = copy.tracks.map { t ->
+                t.copy(
+                    audioFile = t.audioFile?.let(::own), sourceFile = t.sourceFile?.let(::own),
+                    render = t.render?.let { it.copy(base = own(it.base), last = own(it.last)) },
+                )
+            })
+        } catch (e: Exception) {
+            to.deleteRecursively()
+            throw e
+        }
+    }
+
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         File(dir, "$id.json").delete()
         File(context.filesDir, "audio/$id").deleteRecursively()

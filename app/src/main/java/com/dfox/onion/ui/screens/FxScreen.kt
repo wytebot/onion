@@ -71,7 +71,10 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
                     .background(if (on) C.AccentSoft else C.Surface2)
                     .border(1.dp, if (sel) C.Accent else C.Border, RoundedCornerShape(12.dp))
                     .clickable { selectedKey = d.key }.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(d.tab, color = if (on) C.Accent else C.Text, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(d.tab, color = if (on) C.Accent else C.Text, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp)
+                        if (d.pro) { Spacer(Modifier.width(5.dp)); FxCrown(12.dp) }
+                    }
                 }
             }
         }
@@ -79,7 +82,10 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(def.name, color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(def.name, color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                        if (def.pro) { Spacer(Modifier.width(7.dp)); FxCrown(14.dp) }
+                    }
                     Text("on ${track.name}", color = C.Text2, fontSize = 12.sp)
                 }
                 Switch(st.enabled, { vm.toggleEffect(id, track.id, def.key) }, colors = SwitchDefaults.colors(checkedTrackColor = C.AccentInk))
@@ -142,7 +148,7 @@ private fun FxChipsPage(vm: OnionViewModel, id: String, track: Track) {
         FxSectionLabel("Auto tools")
         Text("One-tap clean-up for the selected vocal. Slide to set how strong it is and it applies when you let go. Each one shows in the studio dock, where you can change its strength or remove it.", color = Color(0xFF8E8E96), fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 22.dp)) {
-            AUTO_TOOLS.forEach { tool -> AutoToolCard(vm, id, track, tool, busy, ui.pendingAuto?.takeIf { it.trackId == track.id && it.key == tool.key }?.strength) }
+            AUTO_TOOLS.forEach { tool -> AutoToolCard(vm, id, track, tool, busy, (ui.pendingAutos + listOfNotNull(ui.pendingAuto)).lastOrNull { it.trackId == track.id && it.key == tool.key }?.strength) }
         }
         FxSectionLabel("Strong Auto Tune")
         Column(
@@ -190,7 +196,7 @@ private fun FxChipsPage(vm: OnionViewModel, id: String, track: Track) {
 @Composable
 private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: AutoTool, busy: Boolean, pending: Int?) {
     val applied = autoStrengthOf(track, tool.key)
-    val on = applied != null || pending != null
+    val on = if (pending != null) pending > 0 else applied != null
     val shown = pending ?: applied ?: tool.defaultStrength
     var pick by remember(shown, track.id) { mutableFloatStateOf(shown.toFloat()) }
     val picked = pick.roundToInt()
@@ -209,7 +215,7 @@ private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: Aut
             Spacer(Modifier.width(10.dp))
             Switch(
                 on, { want -> if (want) vm.applyAuto(id, track.id, tool.key, picked.coerceAtLeast(1)) else vm.removeAuto(id, track.id, tool.key) },
-                enabled = !busy,
+                enabled = true,
                 colors = SwitchDefaults.colors(checkedTrackColor = FxPurple, uncheckedTrackColor = Color(0xFF26262A), uncheckedThumbColor = Color(0xFFB9BCC8), uncheckedBorderColor = Color.Transparent),
             )
         }
@@ -226,7 +232,7 @@ private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: Aut
                     if (tool.renders && picked > 0 && vm.ui.value.vocalBusy == null) pick = shown.toFloat()
                 }
             },
-            enabled = !busy,
+            enabled = true,
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = FxPurple, inactiveTrackColor = Color(0xFF26262A)),
         )
     }

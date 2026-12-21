@@ -16,6 +16,8 @@ enum class PremiumKind {
     Render,
     /** A Pro sound card applied to the track's live effect chain. Valid while the chain still matches the card. */
     Chain,
+    /** A Pro effect in the standard effect rack. */
+    Effect,
     /** A project that carried the old `premiumUsed` flag (or a web import) with no per-feature detail. Kept until the project is rebuilt. */
     Legacy,
 }
@@ -61,16 +63,31 @@ fun chainStillActive(t: Track, card: PhoneProCard): Boolean {
 }
 
 /** Drops uses whose dependency no longer exists on this track. Legacy rows are never dropped here. */
+fun effectStillActive(t: Track, key: String): Boolean = EFFECTS.firstOrNull { it.key == key && it.pro }?.let { t.effects[key]?.enabled == true } ?: false
+
+/** Also adds a row for every Pro rack effect that is on but not recorded (new takes, pasted clips, saved settings, imports). */
 fun Track.reconciledPremium(): Track {
-    if (premiumUses.isEmpty()) return this
+    val missing = EFFECTS.filter { d -> d.pro && effects[d.key]?.enabled == true && premiumUses.none { it.id == "effect:${d.key}" } }
+    if (premiumUses.isEmpty() && missing.isEmpty()) return this
     val kept = premiumUses.filter { u ->
         when (u.kind) {
             PremiumKind.Render -> sourceFile != null && audioFile != null
             PremiumKind.Chain -> PHONE_PRO_CARDS.firstOrNull { "card:${premiumSlug(it.name)}" == u.id }?.let { chainStillActive(this, it) } ?: true
+            PremiumKind.Effect -> EFFECTS.firstOrNull { "effect:${it.key}" == u.id && it.pro }?.let { effectStillActive(this, it.key) } ?: false
             PremiumKind.Legacy -> true
         }
     }
-    return if (kept.size == premiumUses.size) this else copy(premiumUses = kept)
+    if (missing.isEmpty()) return if (kept.size == premiumUses.size) this else copy(premiumUses = kept)
+    val now = System.currentTimeMillis()
+    return copy(premiumUses = kept + missing.map { PremiumUse("effect:${it.key}", it.name, PremiumKind.Effect, now) })
+}
+
+/** Rows that describe the live lane settings, which a clip joining the lane also takes on. */
+fun List<PremiumUse>.laneRows() = filter { it.kind == PremiumKind.Chain || it.kind == PremiumKind.Effect }
+
+/** Rows for Pro work that is now part of the audio itself (merged clips), so it can't be dropped as "no longer used". */
+fun List<PremiumUse>.baked() = map {
+    if (it.kind == PremiumKind.Legacy) it else it.copy(id = "baked:${it.id}", kind = PremiumKind.Legacy)
 }
 
 fun Project.reconciledPremium(): Project {

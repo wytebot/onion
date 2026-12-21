@@ -141,9 +141,9 @@ object OnionArchive {
                 automationStartVolume = t.optDouble("automationStartVolume", 1.0).toFloat().let { VolumeScale.clamp(it) },
                 automationEndVolume = t.optDouble("automationEndVolume", 1.0).toFloat().let { VolumeScale.clamp(it) },
                 // Chain uses stay with the track. Render uses are baked into the archived audio and the untouched take is not archived, so they move to the project level.
-                premiumUses = premiumFromJson(t.optJSONArray("premium")).filter { it.kind == PremiumKind.Chain },
+                premiumUses = premiumFromJson(t.optJSONArray("premium")).filter { it.kind == PremiumKind.Chain || it.kind == PremiumKind.Effect },
             )
-            carried += premiumFromJson(t.optJSONArray("premium")).filter { it.kind != PremiumKind.Chain }
+            carried += premiumFromJson(t.optJSONArray("premium")).filter { it.kind != PremiumKind.Chain && it.kind != PremiumKind.Effect }
         }
         // Audio that no imported track uses (skipped tracks, or entries nothing referenced) is not kept.
         val used = tracks.mapNotNullTo(HashSet()) { it.audioFile }
