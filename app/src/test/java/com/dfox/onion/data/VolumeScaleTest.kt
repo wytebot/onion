@@ -16,6 +16,12 @@ class VolumeScaleTest {
         assertEquals(0f, VolumeScale.clamp(-1f), 0f)
         assertEquals(1f, VolumeScale.clamp(Float.NaN), 0f)
     }
+    @Test fun readoutStopsAt85Db() {
+        assertEquals("85 dB", VolumeScale.label(VolumeScale.MAX_LINEAR))
+        assertEquals("85 dB", VolumeScale.label(50f))
+        assertEquals("76 dB", VolumeScale.label(1f))
+        assertEquals("0 dB", VolumeScale.label(0f))
+    }
     @Test fun oldProjectsKeepTheirLevel() = assertEquals(1f, VolumeScale.clamp(1f), 0f)   // stored volumes are linear, unchanged
 
     @Test fun clipVolumeStacksOnTheLayerFaderUpToPlus18Db() {
