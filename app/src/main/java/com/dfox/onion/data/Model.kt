@@ -56,6 +56,12 @@ val Track.lane: String get() = laneId ?: id
 /** The gain the audio engine and the export use for this clip: the layer fader times the clip's own volume. */
 val Track.effectiveVolume: Float get() = VolumeScale.effective(volume, clipVolume)
 
+/**
+ * The effects the audio engine, the offline render and the preview cache actually use. A beat never has effects: whatever is
+ * stored on a beat (an old project, a paste) is ignored here, so it sounds the same as a beat with none.
+ */
+val Track.audibleEffects: Map<String, EffectState> get() = if (kind == TrackKind.Beat) emptyMap() else effects
+
 data class SavedSetting(
     val id: String = uid(),
     val trackId: String,
