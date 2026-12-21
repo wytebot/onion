@@ -7,6 +7,7 @@ object NativeBridge {
     external fun nCreate(): Long
     external fun nDestroy(h: Long)
     external fun nInfo(h: Long): String
+    external fun nOutputDeviceId(h: Long): Int
 
     /** Blocking: decodes the WAV into memory. Call off the main thread. */
     external fun nSetTrack(h: Long, id: String, path: String, vol: Float, pan: Float, mute: Boolean, solo: Boolean, offsetMs: Int): Boolean
@@ -32,6 +33,7 @@ object NativeBridge {
     external fun nSetMonitor(h: Long, on: Boolean)
     /** Opens the microphone only to feed the headphones (no take). Blocking: call off the main thread. */
     external fun nSetMonitorVolume(h: Long, v: Float)
+    external fun nSetSonicProfile(h: Long, profile: Int, strength: Float)
     external fun nStartMonitor(h: Long): Boolean
     external fun nStopMonitor(h: Long)
     external fun nMonitorActive(h: Long): Boolean

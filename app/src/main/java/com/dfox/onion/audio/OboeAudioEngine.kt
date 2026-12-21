@@ -4,6 +4,7 @@ import android.util.Log
 import com.dfox.onion.data.EffectState
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.effectiveVolume
+import com.dfox.onion.data.audibleEffects
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,7 +96,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         private fun bakeSteps(project: Project, t: com.dfox.onion.data.Track): List<Step> {
             val steps = ArrayList<Step>()
             var semis = 0f
-            t.effects["pitch"]?.takeIf { it.enabled }?.let { pe ->
+            t.audibleEffects["pitch"]?.takeIf { it.enabled }?.let { pe ->
                 if (pe.preset == "Natural") steps += Step.Tune(project.musicalKey.replace('♯', '#'), project.scale)
                 else {
                     val d = ((pe.amount - 50) / 50f).coerceIn(-1f, 1f)
@@ -104,8 +105,8 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                     semis += named ?: (sign(d) * d * d * 12f)
                 }
             }
-            t.effects["voiceHigh"]?.takeIf { it.enabled }?.let { semis += 5f + 14f * it.amount.coerceIn(0, 100) / 100f }
-            t.effects["voiceBaby"]?.takeIf { it.enabled }?.let { semis += 3f + 7f * it.amount.coerceIn(0, 100) / 100f }
+            t.audibleEffects["voiceHigh"]?.takeIf { it.enabled }?.let { semis += 5f + 14f * it.amount.coerceIn(0, 100) / 100f }
+            t.audibleEffects["voiceBaby"]?.takeIf { it.enabled }?.let { semis += 3f + 7f * it.amount.coerceIn(0, 100) / 100f }
             if (abs(semis) >= 0.05f) steps += Step.Shift(semis)
             return steps
         }
@@ -276,6 +277,8 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
     override fun setMonitor(on: Boolean) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitor(it, on) } }
 
     override fun setMonitorVolume(v: Float) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitorVolume(it, v) } }
+    override fun setSonicProfile(profile: Int, strength: Float) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetSonicProfile(it, profile.coerceIn(0, 4), strength.coerceIn(0f, 1f)) } }
+    override fun outputDeviceId(): Int = handle.takeIf { it != 0L }?.let { NativeBridge.nOutputDeviceId(it) } ?: 0
 
     override fun startMonitor(): Boolean {
         val h = handle.takeIf { it != 0L } ?: return false
@@ -354,13 +357,14 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
 
     /** Sends changed effect settings for the supported effects. Queued on the loader thread, so it lands after the track's load. */
     private fun pushEffects(h: Long, t: com.dfox.onion.data.Track) {
+        val effects = t.audibleEffects
         val seen = fxSeen[t.id]
-        if (seen === t.effects || seen == t.effects) return    // same map: nothing to diff (the common case while a fader or fade moves)
-        fxSeen[t.id] = t.effects
+        if (seen === effects || seen == effects) return    // same map: nothing to diff (the common case while a fader or fade moves)
+        fxSeen[t.id] = effects
         for (def in com.dfox.onion.data.EFFECTS) {
             val key = def.key
             if (key == "pitch") continue                       // baked offline, see resolveAudio
-            val st = t.effects[key]
+            val st = effects[key]
             if (seen != null && st == seen[key]) continue      // this effect didn't change since the last full push
             val fx = fxArgs(st, key)
             val sig = FxSig(fx.enabled, fx.amount, fx.mix, fx.preset)

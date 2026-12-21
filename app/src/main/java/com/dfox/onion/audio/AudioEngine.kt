@@ -37,6 +37,9 @@ interface AudioEngine {
     fun setMonitor(on: Boolean)
     /** Level of the live monitor only (linear gain). The recorded take is not changed. */
     fun setMonitorVolume(v: Float) {}
+    /** Output profile: 0 auto/neutral, 1 phone speaker, 2 earpiece, 3 headphones, 4 external speaker. */
+    fun setSonicProfile(profile: Int, strength: Float = 0.65f) {}
+    fun outputDeviceId(): Int = 0
     /** Opens the mic for live monitoring without recording, so effects can be heard before a take. Blocking: call off the main thread. False if it couldn't open. */
     fun startMonitor(): Boolean = false
     fun stopMonitor() {}

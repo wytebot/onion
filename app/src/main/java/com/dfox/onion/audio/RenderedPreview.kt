@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import com.dfox.onion.data.Project
+import com.dfox.onion.data.audibleEffects
 import java.io.File
 import java.security.MessageDigest
 
@@ -25,7 +26,7 @@ fun renderKey(p: Project): String {
             .append(t.offsetMs).append('|').append(t.trimStartMs).append('|').append(t.trimEndMs).append('|')
             .append(t.fadeInMs).append('|').append(t.fadeOutMs).append('|')
             .append(t.automationEnabled).append('|').append(t.automationStartVolume).append('|').append(t.automationEndVolume).append('|')
-            .append(t.effects.toSortedMap().entries.joinToString(";") { (k, v) -> "$k=${v.enabled},${v.amount},${v.preset},${v.mix}" })
+            .append(t.audibleEffects.toSortedMap().entries.joinToString(";") { (k, v) -> "$k=${v.enabled},${v.amount},${v.preset},${v.mix}" })
             .append('\n')
     }
     val digest = MessageDigest.getInstance("SHA-256").digest(sb.toString().toByteArray())

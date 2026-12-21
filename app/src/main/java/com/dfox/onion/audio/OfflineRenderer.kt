@@ -3,6 +3,7 @@ package com.dfox.onion.audio
 import com.dfox.onion.data.EFFECTS
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.effectiveVolume
+import com.dfox.onion.data.audibleEffects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
@@ -61,7 +62,7 @@ object OfflineRenderer {
                 NativeBridge.nOfflineSetAutomation(s.handle, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume)
                 for (def in EFFECTS) {
                     if (def.key == "pitch") continue          // baked into the audio file, see ensureBaked
-                    val st = t.effects[def.key] ?: continue
+                    val st = t.audibleEffects[def.key] ?: continue
                     val fx = OboeAudioEngine.fxArgs(st, def.key)
                     NativeBridge.nOfflineSetFx(s.handle, t.id, def.key, fx.enabled, fx.amount, fx.mix, fx.preset)
                 }
