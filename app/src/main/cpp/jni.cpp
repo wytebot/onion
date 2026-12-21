@@ -54,6 +54,7 @@ FN(jfloat, nInputLevel)(JNIEnv*, jobject, jlong h) { return E(h)->inputLevel(); 
 FN(jboolean, nIsRunning)(JNIEnv*, jobject, jlong h) { return E(h)->running(); }
 FN(void, nSetMetronome)(JNIEnv*, jobject, jlong h, jboolean on, jint bpm) { E(h)->setMetronome(on, bpm); }
 FN(void, nSetMonitor)(JNIEnv*, jobject, jlong h, jboolean on) { E(h)->setMonitor(on); }
+FN(void, nSetMonitorTune)(JNIEnv*, jobject, jlong h, jfloat s, jint mask) { E(h)->setMonitorTune(s, mask); }
 FN(void, nSetMonitorVolume)(JNIEnv*, jobject, jlong h, jfloat v) { E(h)->setMonitorVolume(v); }
 FN(void, nSetSonicProfile)(JNIEnv*, jobject, jlong h, jint profile, jfloat strength) { E(h)->setSonicProfile(profile, strength); }
 FN(jboolean, nStartMonitor)(JNIEnv*, jobject, jlong h) { return E(h)->startMonitor() ? JNI_TRUE : JNI_FALSE; }

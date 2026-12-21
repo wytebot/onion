@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 #include "fx.h"
+#include "livetune.h"
 #include "ring.h"
 #include "wav.h"
 
@@ -45,7 +46,7 @@ struct Track {
 // until Mixer destruction so a callback can never observe freed list storage.
 class Mixer {
 public:
-    explicit Mixer(int sampleRate) : rate_(sampleRate), monFx_(new FxChain(sampleRate)) { initLimiter(); publishSnapshotLocked(); }
+    explicit Mixer(int sampleRate) : rate_(sampleRate), monFx_(new FxChain(sampleRate)), monTune_(new LiveTune(sampleRate)) { initLimiter(); publishSnapshotLocked(); }
     ~Mixer() { stopPager(); }
 
     void setTrack(std::shared_ptr<Track> t);
@@ -71,6 +72,7 @@ public:
     void setIdleMonitor(bool on) { idleMon_.store(on); }
     /** Any thread. The effect chain the live monitor runs through; the same settings the armed layer's effects will have on the take. */
     void setMonitorFx(const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset) { monFx_->set(key, enabled, amount, mixPercent, preset); }
+    void setMonitorTune(float strength, int scaleMask) { monTune_->set(strength, scaleMask); }
     int rate() const { return rate_; }
     /** Asks the OS to read every track's audio into the page cache (call off the audio thread: play, seek, record start). */
     void prefetch();
@@ -91,6 +93,7 @@ public:
 private:
     int rate_;
     std::unique_ptr<FxChain> monFx_;   // live monitor effects (audio thread processes; any thread sets)
+    std::unique_ptr<LiveTune> monTune_;
     std::atomic<bool> idleMon_{false};
     float monTmp_[2048];
     // Live monitor clock-drift buffer (audio thread only): mono mic frames read from the ring but not yet played.

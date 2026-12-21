@@ -403,6 +403,7 @@ void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
     while (done < n) {
         const int32_t chunk = std::min<int32_t>(n - done, 2048);
         monResample(mon, monTmp_, chunk);   // always a full chunk: a dry mic gives silence, not a short block
+        monTune_->process(monTmp_, chunk);
         if (!fx) {
             for (int32_t i = 0; i < chunk; i++) { const float v = monTmp_[i] * (from + step * (float)(done + i + 1)); out[2 * (done + i)] += v; out[2 * (done + i) + 1] += v; }
         } else {
@@ -413,7 +414,8 @@ void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
         }
         done += chunk;
     }
-    if (fx || from > 1.f || to > 1.f) for (int32_t i = 0; i < 2 * n; i++) out[i] = monitorKnee(out[i]);   // effects or the fader can boost (up to +18 dB): bend the peaks, don't hard-clip them
+    // Always on: it is transparent below 0.9, and without the output stage it is what stops beat + voice from hard-clipping.
+    for (int32_t i = 0; i < 2 * n; i++) out[i] = monitorKnee(out[i]);   // effects or the fader can boost (up to +18 dB): bend the peaks, don't hard-clip them
 }
 
 void Mixer::render(float* out, int32_t frames, SpscRing* mon) {
