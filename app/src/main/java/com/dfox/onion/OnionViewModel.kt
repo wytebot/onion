@@ -69,6 +69,7 @@ data class UiState(
     val selectedTrackId: String? = null,
     val armedTrackId: String? = null,
     val message: String? = null,
+    val signInError: String? = null,
     val hapticsOn: Boolean = true,
     val metronomeOn: Boolean = false,
     val monitorOn: Boolean = false,
@@ -341,6 +342,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun project(id: String?): Project? = _ui.value.projects.firstOrNull { it.id == id }
     fun notify(msg: String?) = _ui.update { it.copy(message = msg) }
+    fun clearSignInError() = _ui.update { it.copy(signInError = null) }
     /** Routine success confirmations (undo, apply, save, sign-in…) stay silent: the UI already shows the result.
      *  Only errors, blockers and payment/export outcomes go through [notify] and appear as a toast. */
     @Suppress("UNUSED_PARAMETER")
@@ -1617,7 +1619,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val o = dst.absolutePath
         return when (key) {
             // One float pass: de-clip, spectral denoise, plosive/breath repair, phone-mic fix, level rider, loudness, then key-aware tuning.
-            "autoClean" -> NativeBridge.nVocal(i, o, 13, k, sc, .75f * s, .6f * s, .5f * s, (AUTO_CLEAN_TUNE_STRENGTH * s).roundToInt(), AUTO_CLEAN_RETUNE_MS, false)
+            "autoClean" -> NativeBridge.nVocal(i, o, 13, k, sc, .25f * s, .6f * s, .5f * s, (AUTO_CLEAN_TUNE_STRENGTH * s).roundToInt(), AUTO_CLEAN_RETUNE_MS, false)
             // Spectral denoise (STFT Wiener gain, noise profile from the quietest frames).
             "denoise" -> NativeBridge.nVocal(i, o, 6, "", "", s, 0f, 0f, 0, 0, false)
             // The whole take to the project's key and scale.
@@ -1702,7 +1704,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     /** Auto Clean also sets the vocal effect chain; its amounts follow the strength. */
     private fun autoCleanEffects(strength: Int): Map<String, EffectState> {
         val s = strength.coerceIn(0, 100) / 100f
-        val amounts = mapOf("compressor" to 65, "highpass" to 45, "gate" to 50, "deesser" to 40, "saturation" to 35, "limiter" to 60, "eq" to 45, "transient" to 55)
+        val amounts = mapOf("compressor" to 65, "highpass" to 45, "gate" to 15, "deesser" to 12, "saturation" to 35, "limiter" to 60, "eq" to 45, "transient" to 55)
         return amounts.mapValues { (k, a) -> EffectState(true, (a * s).roundToInt().coerceAtLeast(1), autoCleanPresets[k], if (k == "saturation") 24 else 100) }
     }
 
@@ -1918,7 +1920,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             when (val r = auth.signIn(activity)) {
                 is AuthRepo.SignIn.Ok -> { _ui.update { it.copy(userEmail = r.email, planKnown = false) }; ack("Signed in as ${r.email}"); refreshPro() }
                 AuthRepo.SignIn.Cancelled -> {}
-                is AuthRepo.SignIn.Failed -> notify(r.reason)
+                is AuthRepo.SignIn.Failed -> _ui.update { it.copy(signInError = r.reason) }
             }
             _ui.update { it.copy(accountBusy = false) }
         }

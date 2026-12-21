@@ -2,19 +2,21 @@ package com.dfox.onion.account
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.NoCredentialException
 import com.dfox.onion.BuildConfig
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /**
  * Google sign-in (Credential Manager) exchanged for a Firebase session over the Firebase Auth REST API, so no Firebase SDK
@@ -34,17 +36,14 @@ class AuthRepo(private val ctx: Context) {
     suspend fun signIn(activity: Activity): SignIn {
         if (!configured) return SignIn.Failed("Google sign-in isn't configured in this build")
         val googleToken = try {
-            val option = GetGoogleIdOption.Builder().setServerClientId(BuildConfig.GOOGLE_WEB_CLIENT_ID).setFilterByAuthorizedAccounts(false).setAutoSelectEnabled(false).build()
+            // The option meant for a sign-in button. It reports setup errors that GetGoogleIdOption hides as "no credential".
+            val option = GetSignInWithGoogleOption.Builder(BuildConfig.GOOGLE_WEB_CLIENT_ID).build()
             val res = CredentialManager.create(activity).getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(option).build())
             val cred = res.credential
             if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) GoogleIdTokenCredential.createFrom(cred.data).idToken
             else return SignIn.Failed("Unexpected sign-in response")
         } catch (e: GetCredentialCancellationException) { return SignIn.Cancelled }
-        catch (e: NoCredentialException) {
-            // Also what Google reports when the package name or signing key isn't registered for the web client's project.
-            return SignIn.Failed("No Google account was offered. Add a Google account to this phone, or check that package ${ctx.packageName} and this build's SHA-1 are registered in Firebase.")
-        }
-        catch (e: GetCredentialException) { return SignIn.Failed("Google sign-in failed (${e.type.substringAfterLast('.')}): ${e.message ?: "check that package ${ctx.packageName} and this build's SHA-1 are registered in Firebase"}") }
+        catch (e: GetCredentialException) { return SignIn.Failed(diagnose(e)) }
         return withContext(Dispatchers.IO) {
             val body = JSONObject().put("postBody", "id_token=$googleToken&providerId=google.com").put("requestUri", "http://localhost")
                 .put("returnSecureToken", true).put("returnIdpCredential", true)
@@ -55,6 +54,24 @@ class AuthRepo(private val ctx: Context) {
             SignIn.Ok(j.optString("email"))
         }
     }
+
+    /** Google's own error plus the values Firebase has to match, read from the installed app. */
+    private fun diagnose(e: GetCredentialException) = listOf(
+        "Error: ${e.javaClass.simpleName}",
+        "Type: ${e.type}",
+        "Message: ${e.errorMessage ?: "(none given)"}",
+        "Package: ${ctx.packageName}",
+        "Installed SHA-1: ${installedSha1()}",
+        "Web client ID: ${BuildConfig.GOOGLE_WEB_CLIENT_ID}",
+    ).joinToString("\n\n")
+
+    private fun installedSha1(): String = runCatching {
+        val pm = ctx.packageManager
+        val certs = if (Build.VERSION.SDK_INT >= 28)
+            pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners
+        else @Suppress("DEPRECATION") pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES).signatures
+        MessageDigest.getInstance("SHA-1").digest(certs!!.first().toByteArray()).joinToString(":") { "%02X".format(it) }
+    }.getOrDefault("unreadable")
 
     private fun store(id: String, refresh: String, expiresInSec: Long, email: String?) {
         idToken = id; idExpiresAt = System.currentTimeMillis() + (expiresInSec - 60) * 1000
