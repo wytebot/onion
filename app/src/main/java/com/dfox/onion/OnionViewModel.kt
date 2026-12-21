@@ -72,6 +72,8 @@ data class UiState(
     val hapticsOn: Boolean = true,
     val metronomeOn: Boolean = false,
     val monitorOn: Boolean = false,
+    /** Live monitor level, linear gain (1.0 = 0 dB gain). */
+    val monitorVolume: Float = 1f,
     /** Signed-in Google account (milestone 3). Null = signed out. */
     val userEmail: String? = null,
     val proPlan: PlanId? = null,
@@ -88,6 +90,8 @@ data class UiState(
     val billingTransactions: List<BillingApi.Transaction> = emptyList(),
     val billingHistoryAvailable: Boolean = false,
     /** Progress text while a vocal job (polish, choir) runs, else null. */
+    /** The Auto tool being rendered right now, so the card and the dock show it before the render finishes. */
+    val pendingAuto: PendingAuto? = null,
     val vocalBusy: String? = null,
     /** 0..1 while the running vocal job can report it; null = indeterminate. */
     val vocalProgress: Float? = null,
@@ -113,6 +117,8 @@ private const val AUTO_CLEAN_RETUNE_MS = 18
 
 /** Outlives any ViewModel: the last unsaved edits are written from here when a ViewModel is cleared (see onCleared). */
 private val flushScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+data class PendingAuto(val trackId: String, val key: String, val strength: Int)
 
 class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ProjectStore(app)
@@ -281,6 +287,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             refreshPro()
         } else markPlanKnown()
         audioManager.registerAudioDeviceCallback(deviceCb, Handler(Looper.getMainLooper()))
+        setMonitorVolume(prefs.getFloat("monitor_volume", 1f))
         if (prefs.contains("latency_ms")) {
             val ms = prefs.getFloat("latency_ms", -1f).takeIf { it >= 0f }
             _ui.update { it.copy(latencyMs = ms) }
@@ -331,6 +338,12 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- live monitor (hear your effects before you record) ----------
+    fun setMonitorVolume(v: Float) {
+        val safe = VolumeScale.clamp(v)
+        prefs.edit().putFloat("monitor_volume", safe).apply()
+        _ui.update { it.copy(monitorVolume = safe) }
+        engine.setMonitorVolume(safe)
+    }
     private val monitorLock = Mutex()
     /** Makes the microphone match the Monitor switch. While a take runs the take's own input feeds the monitor, so nothing opens here. Serialised, off the main thread. */
     private fun syncMonitor() {
@@ -575,7 +588,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: "Imported audio"
                 _ui.update { it.copy(processingDetail = name) }
                 val dest = File(store.audioDir(pid), "import-${System.currentTimeMillis()}.wav")
-                withContext(Dispatchers.IO) { runCatching { AudioImporter.toWav(ctx, uri, dest) } }
+                withContext(Dispatchers.IO) { runCatching { AudioImporter.toWav(ctx, uri, dest) { f -> _ui.update { if (it.processing == null) it else it.copy(processingDetail = "$name · ${(f * 100).toInt()}%") } } } }
                     .onSuccess { dur ->
                         addTrack(pid, name, if (asBeat) TrackKind.Beat else TrackKind.Vocal, dur, dest.absolutePath)
                     }
@@ -600,13 +613,6 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val lane = p.tracks.firstOrNull { it.id == tid }?.lane ?: return
         val updated = p.copy(tracks = p.tracks.map { if (it.lane == lane) it.copy(volume = VolumeScale.clamp(v)) else it })
         commit(updated, touch = false, recordHistory = false)
-    }
-    /** This clip's own volume (same -48 to +9 dB fader as the layer volume). Only this clip changes; the rest of its lane keeps its level. */
-    fun setClipVolume(pid: String, tid: String, v: Float) = editTrack(pid, tid) { it.copy(clipVolume = VolumeScale.clamp(v)) }
-    /** Live clip-volume slider updates share the snapshot created at the start of the gesture (see beginClipEditHistory). */
-    fun setClipVolumeLive(pid: String, tid: String, v: Float) {
-        val p = project(pid) ?: return
-        commit(p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(clipVolume = VolumeScale.clamp(v)) else it }), touch = false, recordHistory = false)
     }
     fun setPan(pid: String, tid: String, v: Float) = editLane(pid, tid) { it.copy(pan = v.coerceIn(-1f, 1f)) }
     /** Live pan slider updates share the snapshot created at the start of the gesture (see [beginClipEditHistory]). */
@@ -982,6 +988,9 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteSetting(pid: String, id: String) = edit(pid) { p -> p.copy(savedSettings = p.savedSettings.filterNot { it.id == id }) }
 
     // ---------- recording / transport ----------
+    /** Where on the timeline the running take started (the playhead when Record was pressed). The take is placed here, and the beat plays from here. */
+    @Volatile var recordStartSec: Float = 0f
+        private set
     private var stoppingRecording = false
     private var startingRecording = false
     private var cancelRecordStart = false
@@ -1018,9 +1027,11 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 notify("Bluetooth is connected, so the beat may play late. Disconnect it or use wired headphones for a tight take")
             startingRecording = true
             cancelRecordStart = false
+            val startAt = engine.state.value.positionSec.coerceAtLeast(0f)   // recording begins at the playhead, not at 0
+            recordStartSec = startAt
             viewModelScope.launch {
                 // Opening Android's input stream can block while the audio route is negotiated.
-                val started = withContext(Dispatchers.IO) { engine.startRecording(store.audioDir(pid), _ui.value.monitorOn && hp) }
+                val started = withContext(Dispatchers.IO) { engine.startRecording(store.audioDir(pid), _ui.value.monitorOn && hp, startAt) }
                 startingRecording = false
                 if (!started) { cancelRecordStart = false; if (!engine.state.value.playing) session.release(); notify("Couldn't open the microphone") }
                 else if (cancelRecordStart) {
@@ -1052,20 +1063,40 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             syncMonitor()   // Monitor stays on between takes
         }
     }
-    /** A finished take goes onto the armed layer (empty, or re-recorded; Undo brings the old take back), otherwise onto a new vocal layer. */
+    /**
+     * A finished take starts where the playhead was when recording began. On the armed layer it punches in: only the stretch the take
+     * covers is overwritten, so a clip it crosses is split at the start spot and at the spot the playhead reached, the part between is
+     * replaced, and what lies beyond stays as its own clip (see [PunchIn]; Undo brings the old audio back). An empty armed layer just takes
+     * the recording. Otherwise it becomes a new vocal layer. The playhead is left where the take ended.
+     */
     private fun commitTake(pid: String, take: com.dfox.onion.audio.RecordedTake) {
         val file = take.file ?: return
         if (project(pid) == null) { File(file).delete(); return }   // the project was deleted while this take was being recorded
+        val startMs = (recordStartSec * 1000f).roundToInt().coerceAtLeast(0)
+        val endSec = recordStartSec + take.durationSec
         // No armed layer: an empty vocal layer the user just added effects to (selected) takes the recording, so its effects are kept.
         val target = takeTarget(pid)
         if (target != null) {
+            var placedId = target.id
             edit(pid) { p ->
                 val lane = target.lane
-                p.copy(tracks = p.tracks.filterNot { it.lane == lane && it.id != target.id }.map {
-                    if (it.id == target.id) it.copy(laneId = null, audioFile = file, durationSec = take.durationSec, sourceFile = null, render = null, autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList()) else it
-                })
+                if (target.audioFile == null) {
+                    p.copy(tracks = p.tracks.filterNot { it.lane == lane && it.id != target.id }.map {
+                        if (it.id == target.id) it.copy(laneId = null, audioFile = file, durationSec = take.durationSec, offsetMs = startMs, sourceFile = null, render = null, autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList()) else it
+                    })
+                } else {
+                    // The new clip carries the lane's settings (fader, pan, effects) but none of the old clip's edits or render.
+                    val clip = target.copy(
+                        id = uid(), laneId = lane, audioFile = file, durationSec = take.durationSec, offsetMs = startMs, sourceFile = null, render = null,
+                        autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = emptyList(), clipVolume = 1f,
+                        createdAt = System.currentTimeMillis(),
+                    )
+                    placedId = clip.id
+                    p.copy(tracks = PunchIn.overwrite(p.tracks, lane, clip))
+                }
             }
-            _ui.update { it.copy(armedTrackId = null, selectedTrackId = target.id) }
+            _ui.update { it.copy(armedTrackId = null, selectedTrackId = placedId) }
+            engine.seek(endSec)
             return
         }
         // The plan can change while a take is being recorded. Check before any layer is added, and never leave the take behind
@@ -1081,7 +1112,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val heard = liveFxTrack(project(pid), _ui.value)?.effects?.filterKeys { it != "pitch" }.orEmpty()
         val nid = addTrack(pid, "Vocal $n", TrackKind.Vocal, take.durationSec, file)
         if (nid == null) { refuse("the layer limit was reached"); return }   // addTrack already refused: undo the file here too
-        if (heard.isNotEmpty()) edit(pid) { pr -> pr.copy(tracks = pr.tracks.map { if (it.id == nid) it.copy(effects = heard) else it }) }
+        if (heard.isNotEmpty() || startMs > 0) edit(pid) { pr -> pr.copy(tracks = pr.tracks.map { if (it.id == nid) it.copy(effects = if (heard.isNotEmpty()) heard else it.effects, offsetMs = startMs) else it }) }
+        engine.seek(endSec)
     }
     /** Stop button / leaving the Studio: a running recording is finished and kept as a take, never silently dropped. */
     fun stopAll(pid: String) {
@@ -1107,7 +1139,12 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
      * The render is cached by [renderKey], so replaying an unchanged mix starts at once. Preview stays free.
      */
     fun togglePreview(pid: String) {
-        if (_ui.value.previewPlaying) { stopPreview(); return }
+        // Play / pause / resume. A paused preview stays loaded, so the seek bar keeps its place; after it plays to the end the next tap
+        // starts it again (the render is cached, so that is instant).
+        when {
+            previewPlayer.isPlaying -> { previewPlayer.pause(); _ui.update { it.copy(previewPlaying = false) }; return }
+            previewPlayer.loaded && previewPlayer.resume() -> { _ui.update { it.copy(previewPlaying = true) }; return }
+        }
         if (_ui.value.previewRendering) return
         val p = project(pid) ?: return
         if (p.tracks.none { it.audioFile != null }) { notify("Nothing to preview yet — record or import a track first"); return }
@@ -1126,11 +1163,16 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(previewRendering = false) }
             if (!ready) { notify("Preview couldn't be rendered — check there is free storage and try again"); return@launch }
             preview.prune(key)
+            resultPlayer.stop(); _ui.update { it.copy(resultPlaying = false) }   // only one thing plays at a time
             val started = previewPlayer.play(file)
             _ui.update { it.copy(previewPlaying = started) }
             if (!started) notify("Couldn't play the rendered preview")
         }
     }
+
+    fun seekPreview(ms: Int) = previewPlayer.seekTo(ms)
+    fun previewPositionMs(): Int = previewPlayer.positionMs
+    fun previewDurationMs(): Int = previewPlayer.durationMs
 
     fun stopPreview() {
         previewPlayer.stop()
@@ -1406,7 +1448,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private fun endVocalJob(poller: Job) {
         poller.cancel()
         NativeBridge.nVocalCancel(false)
-        _ui.update { it.copy(vocalBusy = null, vocalProgress = null) }
+        _ui.update { it.copy(vocalBusy = null, vocalProgress = null, pendingAuto = null) }
     }
 
     /** Replaces a vocal take with its polished version (noise clean-up, tone, parallel compression, warmth, width, soft ceiling). Always starts from the untouched take, so polishing twice never stacks. */
@@ -1574,13 +1616,16 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             onDone = { onDone() })
     }
 
-    private val autoCleanPresets = mapOf("compressor" to "Heavy", "highpass" to "Vocal rumble cut", "gate" to "Room noise", "bass" to "Deep bass", "deesser" to "Strong S control",
-        "saturation" to "Warm tape", "limiter" to "Transparent peak", "eq" to "Vocal clarity", "transient" to "Punchy attack")
+    // Auto Clean's effect chain. It used to be Heavy compression, Deep bass, Strong S control and an EQ at 90, which made vocals
+    // quieter, boomy, dull and squashed (measured: -3 dB level, +6 dB low end, -3 dB air). Now: moderate compression with makeup,
+    // no bass boost on a voice, soft de-essing, a moderate clarity EQ and a loudness-catch limiter so the vocal comes forward.
+    private val autoCleanPresets = mapOf("compressor" to "Vocal", "highpass" to "Vocal rumble cut", "gate" to "Room noise", "deesser" to "Soft S control",
+        "saturation" to "Warm tape", "limiter" to "Loudness catch", "eq" to "Vocal clarity", "transient" to "Punchy attack")
 
     /** Auto Clean also sets the vocal effect chain; its amounts follow the strength. */
     private fun autoCleanEffects(strength: Int): Map<String, EffectState> {
         val s = strength.coerceIn(0, 100) / 100f
-        val amounts = mapOf("compressor" to 85, "highpass" to 45, "gate" to 70, "bass" to 88, "deesser" to 85, "saturation" to 35, "limiter" to 72, "eq" to 90, "transient" to 82)
+        val amounts = mapOf("compressor" to 65, "highpass" to 45, "gate" to 50, "deesser" to 40, "saturation" to 35, "limiter" to 60, "eq" to 45, "transient" to 55)
         return amounts.mapValues { (k, a) -> EffectState(true, (a * s).roundToInt().coerceAtLeast(1), autoCleanPresets[k], if (k == "saturation") 24 else 100) }
     }
 
@@ -1600,7 +1645,9 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val old = r?.steps.orEmpty()
         val step = AutoStep(key, s)
         val steps = if (old.any { it.key == key }) old.map { if (it.key == key) step else it } else old + step
+        val idle = _ui.value.vocalBusy == null
         renderPipeline(pid, t, tool.name, base, r?.tune ?: 0, r?.tuneLabel, r?.shift ?: 0, r?.shiftLabel, steps, false, step)
+        if (idle && _ui.value.vocalBusy != null) _ui.update { it.copy(pendingAuto = PendingAuto(tid, key, s)) }
     }
 
     /** Auto Fade: strength sets the fade lengths. [history] false while a slider is being dragged. */

@@ -32,8 +32,11 @@ interface AudioEngine {
     fun stop()
     fun seek(sec: Float)
     /** Returns false if the input device couldn't be opened. */
-    fun startRecording(outputDir: java.io.File, monitor: Boolean): Boolean
+    /** [startSec] is where on the timeline the take begins (the playhead); everything else plays from there. */
+    fun startRecording(outputDir: java.io.File, monitor: Boolean, startSec: Float): Boolean
     fun setMonitor(on: Boolean)
+    /** Level of the live monitor only (linear gain). The recorded take is not changed. */
+    fun setMonitorVolume(v: Float) {}
     /** Opens the mic for live monitoring without recording, so effects can be heard before a take. Blocking: call off the main thread. False if it couldn't open. */
     fun startMonitor(): Boolean = false
     fun stopMonitor() {}

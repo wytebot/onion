@@ -8,6 +8,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.dfox.onion.BuildConfig
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -39,13 +40,17 @@ class AuthRepo(private val ctx: Context) {
             if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) GoogleIdTokenCredential.createFrom(cred.data).idToken
             else return SignIn.Failed("Unexpected sign-in response")
         } catch (e: GetCredentialCancellationException) { return SignIn.Cancelled }
-        catch (e: GetCredentialException) { return SignIn.Failed(e.message ?: "Google sign-in failed — check that this build's SHA-1 is registered in Firebase") }
+        catch (e: NoCredentialException) {
+            // Also what Google reports when the package name or signing key isn't registered for the web client's project.
+            return SignIn.Failed("No Google account was offered. Add a Google account to this phone, or check that package ${ctx.packageName} and this build's SHA-1 are registered in Firebase.")
+        }
+        catch (e: GetCredentialException) { return SignIn.Failed("Google sign-in failed (${e.type.substringAfterLast('.')}): ${e.message ?: "check that package ${ctx.packageName} and this build's SHA-1 are registered in Firebase"}") }
         return withContext(Dispatchers.IO) {
             val body = JSONObject().put("postBody", "id_token=$googleToken&providerId=google.com").put("requestUri", "http://localhost")
                 .put("returnSecureToken", true).put("returnIdpCredential", true)
             val r = Http.postJson("https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${BuildConfig.FIREBASE_API_KEY}", body)
             val j = r.json()
-            if (!r.ok || j == null) return@withContext SignIn.Failed("Couldn't complete sign-in (${r.code})")
+            if (!r.ok || j == null) return@withContext SignIn.Failed("Couldn't complete sign-in (${r.code}${j?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}). Check that Google is enabled under Firebase Authentication and the API key matches the project.")
             store(j.optString("idToken"), j.optString("refreshToken"), j.optString("expiresIn", "3600").toLongOrNull() ?: 3600, j.optString("email"))
             SignIn.Ok(j.optString("email"))
         }

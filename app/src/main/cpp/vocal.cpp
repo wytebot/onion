@@ -365,7 +365,8 @@ Chan polishVocal(const Chan& input, int sr, float clean, float power, float widt
     Chan ch = input; const size_t n = ch[0].size();
     for (auto& c : ch) { double mean = 0; for (float v : c) mean += v; mean /= (double)std::max<size_t>(1, n); for (auto& v : c) v -= (float)mean; }
     if (clean > 0) ch = hysteresisClean(ch, sr, 6 + clean * 14);
-    applyBQ(ch, sr, 0, 80, 0, .707); applyBQ(ch, sr, 1, 135, 2, .8); applyBQ(ch, sr, 1, 300, -3, 1.1); applyBQ(ch, sr, 1, 950, -1.5, 1.3); applyBQ(ch, sr, 1, 4800, 2, .9); applyBQ(ch, sr, 3, 11500, 2.5, .707);
+    // Tone: no low-end boost (the old +2 dB at 135 Hz made takes boomy), a firmer cut where mud lives, more presence and air for clarity.
+    applyBQ(ch, sr, 0, 80, 0, .707); applyBQ(ch, sr, 1, 250, -3.5, 1.0); applyBQ(ch, sr, 1, 950, -1.5, 1.3); applyBQ(ch, sr, 1, 3800, 2.5, .9); applyBQ(ch, sr, 3, 10500, 3.5, .707);
     auto monoAbs = [&]() { std::vector<float> m(n, 0.f); for (auto& c : ch) for (size_t i = 0; i < n; i++) m[i] += std::fabs(c[i]) / (float)ch.size(); return m; };
     if (power > 0) {   // parallel compression
         const float mx = power * 0.45f, thr = dbToLin(-22), ratio = 4, makeup = dbToLin(4 * power);
@@ -377,7 +378,7 @@ Chan polishVocal(const Chan& input, int sr, float clean, float power, float widt
             const float k = (float)((1 - mx) + mx * g * makeup); for (auto& c : ch) c[i] *= k;
         }
     }
-    { const float drive = 1.12f + power * 0.28f, norm = std::tanh(drive) / drive; for (auto& c : ch) for (auto& v : c) v = std::isfinite(v) ? std::tanh(v * drive) / norm : 0.f; }
+    { const float drive = 1.04f + power * 0.16f, norm = std::tanh(drive) / drive; for (auto& c : ch) for (auto& v : c) v = std::isfinite(v) ? std::tanh(v * drive) / norm : 0.f; }
     if (power > 0) {   // liftLevel
         auto mono = monoAbs(); double e = 0; size_t cnt = 0; for (float v : mono) if (v > 0.0005f) { e += (double)v * v; cnt++; }
         const double rms = cnt ? std::sqrt(e / cnt) : 0.0;
