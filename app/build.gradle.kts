@@ -62,6 +62,14 @@ else if (googleClient == null) {
 android {
     namespace = "com.dfox.onion"
     signingConfigs {
+        // Fixed debug key. CI runners otherwise create a new random one on every run, so the SHA-1
+        // never matches Firebase and Google sign-in reports "No Google account was offered".
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             if (!releaseKeystore.isNullOrBlank()) {
                 storeFile = file(releaseKeystore)
