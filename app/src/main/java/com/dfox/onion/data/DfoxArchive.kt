@@ -107,9 +107,9 @@ object DfoxArchive {
                 automationStartVolume = t.optDouble("automationStartVolume", 1.0).toFloat().coerceIn(0f, 1.5f),
                 automationEndVolume = t.optDouble("automationEndVolume", 1.0).toFloat().coerceIn(0f, 1.5f),
                 // Chain uses stay with the track. Render uses are baked into the archived audio and the untouched take is not archived, so they move to the project level.
-                premiumUses = premiumFromJson(t.optJSONArray("premium")).filter { it.kind == PremiumKind.Chain },
+                premiumUses = premiumFromJson(t.optJSONArray("premium")).filter { it.kind == PremiumKind.Chain || it.kind == PremiumKind.Effect },
             )
-            carried += premiumFromJson(t.optJSONArray("premium")).filter { it.kind != PremiumKind.Chain }
+            carried += premiumFromJson(t.optJSONArray("premium")).filter { it.kind != PremiumKind.Chain && it.kind != PremiumKind.Effect }
         }
         if (tracks.isEmpty()) return null
         // Project-level rows: explicit ones, render uses from tracks, and a legacy row for web/older archives that only carry the flag.

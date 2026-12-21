@@ -1,6 +1,7 @@
 package com.dfox.onion.audio
 
 import android.content.Context
+import android.provider.OpenableColumns
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -31,14 +32,21 @@ object AudioImporter {
         buf.order(ByteOrder.nativeOrder())
         // Fast paths for the common cases, in bulk instead of one sample at a time (this runs for every buffer of a long file).
         if (encoding == AudioFormat.ENCODING_PCM_16BIT && inCh == outCh) {
-            val sb = buf.asShortBuffer()
-            val n = sb.remaining()
-            val tmp = ShortArray(n); sb.get(tmp)
+            // The overwhelmingly common decoder output. Copy bytes in one bulk operation instead of
+            // allocating a ShortArray, copying samples into it, then copying them into a second array.
+            // Android's PCM decoder output is little-endian; keep an explicit order for the peak scan.
+            val src = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            val byteCount = src.remaining() and -2
+            val scan = src.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             var pk = 0
-            for (v in tmp) { val a = if (v < 0) -v.toInt() else v.toInt(); if (a > pk) pk = a }
-            val arr = ByteArray(n * 2)
-            java.nio.ByteBuffer.wrap(arr).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(tmp)
-            stat(n / outCh, minOf(pk, 32767))
+            while (scan.hasRemaining()) {
+                val v = scan.get().toInt()
+                val a = if (v == -32768) 32768 else kotlin.math.abs(v)
+                if (a > pk) pk = a
+            }
+            val arr = ByteArray(byteCount)
+            src.get(arr)
+            stat(byteCount / (2 * outCh), minOf(pk, 32767))
             return arr
         }
         if (encoding == AudioFormat.ENCODING_PCM_FLOAT && inCh == outCh) {
@@ -75,8 +83,79 @@ object AudioImporter {
         return arr
     }
 
+    /**
+     * WAV is already the native engine's input format. Copy supported WAV files byte-for-byte instead
+     * of decoding and re-encoding them through MediaCodec (which can take as long as the beat itself).
+     * Returns null when the source is not a supported RIFF/WAVE file, so the normal decoder can handle it.
+     */
+    private fun copyCompatibleWav(ctx: Context, uri: Uri, dest: File, onProgress: ((Float) -> Unit)?): Float? {
+        val mime = runCatching { ctx.contentResolver.getType(uri)?.lowercase() }.getOrNull().orEmpty()
+        val name = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0)?.lowercase() else null
+            }
+        }.getOrNull().orEmpty()
+        if (mime !in setOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave") && !name.endsWith(".wav")) return null
+
+        val total = runCatching { ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
+        ctx.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).buffered(1 shl 18).use { output ->
+                val buffer = ByteArray(1 shl 16)
+                var copied = 0L
+                var lastReport = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    output.write(buffer, 0, n)
+                    copied += n
+                    val now = System.currentTimeMillis()
+                    if (total > 0 && now - lastReport >= 200L) {
+                        lastReport = now
+                        onProgress?.invoke((copied.toFloat() / total).coerceIn(0f, 0.99f))
+                    }
+                }
+            }
+        } ?: return null
+
+        val info = runCatching {
+            RandomAccessFile(dest, "r").use { f ->
+                if (f.length() < 44) return@use null
+                val head = ByteArray(12); f.readFully(head)
+                if (String(head, 0, 4, Charsets.US_ASCII) != "RIFF" || String(head, 8, 4, Charsets.US_ASCII) != "WAVE") return@use null
+                var tag = 0; var channels = 0; var rate = 0; var bits = 0; var dataBytes = -1L
+                while (f.filePointer + 8 <= f.length()) {
+                    val id = ByteArray(4); f.readFully(id)
+                    val size = Integer.toUnsignedLong(java.lang.Integer.reverseBytes(f.readInt()))
+                    val chunk = String(id, Charsets.US_ASCII)
+                    val start = f.filePointer
+                    when (chunk) {
+                        "fmt " -> if (size >= 16 && size <= 65536) {
+                            tag = java.lang.Short.toUnsignedInt(java.lang.Short.reverseBytes(f.readShort()))
+                            channels = java.lang.Short.toUnsignedInt(java.lang.Short.reverseBytes(f.readShort()))
+                            rate = java.lang.Integer.reverseBytes(f.readInt())
+                            f.skipBytes(6) // byteRate + blockAlign; bitsPerSample follows
+                            bits = java.lang.Short.toUnsignedInt(java.lang.Short.reverseBytes(f.readShort()))
+                        }
+                        "data" -> dataBytes = if (start + size <= f.length()) size else -1L
+                    }
+                    val next = start + size + (size and 1L)
+                    if (next > f.length()) break
+                    f.seek(next)
+                    if (tag != 0 && dataBytes >= 0) break
+                }
+                val supported = (tag == 1 && bits in setOf(16, 24, 32)) || (tag == 3 && bits == 32)
+                if (!supported || channels !in 1..8 || rate !in 8000..192000 || dataBytes <= 0) null
+                else dataBytes.toDouble() / (rate.toDouble() * channels * (bits / 8))
+            }
+        }.getOrNull()
+        if (info == null || !info.isFinite() || info <= 0.0) { dest.delete(); return null }
+        onProgress?.invoke(1f)
+        return info.toFloat()
+    }
+
     /** Returns the duration in seconds. Blocking: call from a background thread. Throws if the file isn't audio. */
     fun toWav(ctx: Context, uri: Uri, dest: File, onProgress: ((Float) -> Unit)? = null): Float {
+        copyCompatibleWav(ctx, uri, dest, onProgress)?.let { return it }
         // Fixed seed: the same source always imports to the same bytes.
         val rnd = java.util.Random(0x5EEDL)
         val ex = MediaExtractor()
@@ -113,7 +192,7 @@ object AudioImporter {
                 out.write(ByteArray(44))   // header patched at the end
                 while (!outDone) {
                     if (!inDone) {
-                        val i = c.dequeueInputBuffer(10_000)
+                        val i = c.dequeueInputBuffer(0)
                         if (i >= 0) {
                             val buf = c.getInputBuffer(i) ?: error("Decoder has no input buffer")
                             val n = ex.readSampleData(buf, 0)
