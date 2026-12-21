@@ -211,7 +211,7 @@ static const std::vector<Cfg> kCfg = {
   {"Large hall",{{"reverb","Large hall",72,-1}}},
   {"Cathedral",{{"reverb","Cathedral",90,-1}}},
   {"Spring Reverb",{{"spring","Short spring",30,-1}}},
-  {"Subtle Air",{{"reverb","Small club",35,12}}},
+  {"Subtle Air",{{"reverb","Stereo width",20,12}}},
   {"Stereo Width",{{"reverb","Stereo width",55,28}}},
   {"Big Stage",{{"reverb","Large hall",55,24}}},
   {"Dreamy Wash",{{"reverb","Cathedral",80,40}}},
@@ -223,11 +223,11 @@ static const std::vector<Cfg> kCfg = {
   {"Beat Sync Ping-Pong",{{"echo","Ping-pong",68,-1}}},
   {"Slapback",{{"echo","Slapback",30,-1}}},
   {"Dotted Quarter",{{"echo","Dotted quarter",58,-1}}},
-  {"Triplet Bounce",{{"echo","Triplet bounce",60,22}}},
-  {"Right to Left",{{"echo","Right to left",55,26}}},
-  {"Slinky",{{"echo","Slinky",45,22}}},
-  {"Coin Drop",{{"echo","Coin drop",45,20}}},
-  {"Long Tail",{{"echo","Dotted quarter",60,28}}},
+  {"Triplet Bounce",{{"echo","Triplet bounce",90,55}}},
+  {"Right to Left",{{"echo","Right to left",90,55}}},
+  {"Slinky",{{"echo","Slinky",45,40}}},
+  {"Coin Drop",{{"echo","Coin drop",45,38}}},
+  {"Long Tail",{{"echo","Dotted quarter",90,55}}},
   {"Panning (Rate 5)",{{"autopan","Rate 5",50,-1}}},
   {"Slow Sweep",{{"autopan","Smooth sweep",100,-1}}},
   {"Fast Flutter",{{"autopan","Fast flutter",100,-1}}},
@@ -242,16 +242,14 @@ static const std::vector<Cfg> kCfg = {
   {"Bright EQ",{{"eq","Brightness",50,-1}}},
   {"Deep & Clear EQ",{{"eq","Deep & clear",50,-1}}}
 };
-static const std::vector<std::string> kStraight = {"pitch","highpass","ringRobot","ringBell","ringTremor","sweepLow","sweepBand","sweepTide","voiceHigh","voiceBaby","autowah","autopan"};
-// Same conversion as OboeAudioEngine.fxArgs
-static float nativeAmt(const std::string& k,int raw){
-  bool straight=false; for(auto&s:kStraight) if(s==k) straight=true;
-  if(straight) return (float)(100.0*std::pow(raw/100.0,.71));
-  return (float)(100.0*std::pow(raw/100.0,.36));
-}
-static float nativeMix(int m){ return m<0? -1.f : (float)(100.0*std::pow(m/100.0,.29)); }
+// Same conversion as OboeAudioEngine.fxArgs: what the controls say is what the DSP gets.
+static float nativeAmt(const std::string&,int raw){ return (float)raw; }
+static float nativeMix(const std::string& k,int m){
+  if(m>=0) return (float)m;   // unset: the value the FX page shows (SHOWN_MIX)
+  if(k=="bass") return 75; if(k=="saturation") return 22; if(k=="chorus") return 28; if(k=="echo") return 35; if(k=="reverb") return 14; if(k=="stereo") return 45; if(k=="spring") return 25;
+  return -1; }
 static std::vector<float> renderCfg(const Cfg& c,const std::vector<float>& in){
-  FxChain ch(R); for(auto&e:c.effs) ch.set(e.key,true,nativeAmt(e.key,e.raw),nativeMix(e.mix),e.preset);
+  FxChain ch(R); for(auto&e:c.effs) ch.set(e.key,true,nativeAmt(e.key,e.raw),nativeMix(e.key,e.mix),e.preset);
   auto o=in; for(int pos=0;pos<N;pos+=480) ch.process(o.data()+2*pos,std::min(480,N-pos)); return o; }
 static double resDb(const std::vector<float>& y,const std::vector<float>& x){
   double ex=0,er=0; for(size_t i=0;i<x.size();i++){ ex+=(double)x[i]*x[i]; double r=y[i]-x[i]; er+=r*r; }

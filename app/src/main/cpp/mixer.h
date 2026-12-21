@@ -1,4 +1,6 @@
 #pragma once
+#include <cmath>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -61,6 +63,8 @@ public:
     int64_t totalFrames() const { return total_.load(); }
     void setMetronome(bool on, int bpm) { bpm_.store(bpm < 30 ? 30 : bpm); metro_.store(on); }
     void setMonitor(bool on) { monitorOn_.store(on); if (on) flushMonitor_.store(true); }
+    /** Any thread. Level of the live monitor only (linear, -48..+9 dB like the layer faders). The recorded take is not changed. */
+    void setMonitorVolume(float v) { monGain_.store(std::isfinite(v) ? std::max(0.f, std::min(kFaderMaxLinear, v)) : 1.f); }
     /** True while the mic is open only for monitoring (no take running): the monitor then plays with the transport stopped too. */
     void setIdleMonitor(bool on) { idleMon_.store(on); }
     /** Any thread. The effect chain the live monitor runs through; the same settings the armed layer's effects will have on the take. */
@@ -87,6 +91,8 @@ private:
     std::unique_ptr<FxChain> monFx_;   // live monitor effects (audio thread processes; any thread sets)
     std::atomic<bool> idleMon_{false};
     float monTmp_[2048];
+    std::atomic<float> monGain_{1.f};
+    float monGainCur_ = 1.f;           // audio thread only: ramps towards monGain_
     float monSt_[2 * 2048];
     void addMonitor(float* out, int32_t n, SpscRing* mon);   // audio thread: mic ring -> monitor effects -> added to out
     std::mutex mu_;
