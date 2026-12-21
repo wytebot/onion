@@ -16,7 +16,7 @@ data class AutoTool(
 
 val AUTO_TOOLS: List<AutoTool> = listOf(
     AutoTool("autoClean", "Auto Clean", "Loud, bassy, punchy, steady and auto tuned in one pass. Higher is heavier.", true, 100),
-    AutoTool("denoise", "Denoise Voice", "Removes hiss and room noise. Higher removes more, but can thin the voice.", true, 70),
+    AutoTool("denoise", "Denoise Voice", "Removes hiss and room noise. Higher removes more, but can thin the voice.", true, 25),
     AutoTool("autoKey", "Auto Key Corrector", "Pulls every note to the project's key and scale. Higher is a harder snap.", true, 100),
     AutoTool("phoneMic", "Phone Mic Fix", "Cuts rumble and boxiness and brings back air from a phone mic.", true, 80),
     AutoTool("repair", "Repair Take", "De-clips, then tames plosives and breaths.", true, 75),

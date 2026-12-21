@@ -163,13 +163,13 @@ val GENRE_PRESETS: List<GenrePreset> = listOf(
     GenrePreset("Acoustic Natural", "Acoustic", "Gentle control with minimal colour", mapOf("compressor" to 22, "eq" to 40, "reverb" to 14, "echo" to 4, "bass" to 18)),
     GenrePreset("Bright Pop", "Pop", "Clear upper mids and polished dynamics", mapOf("compressor" to 52, "eq" to 70, "reverb" to 22, "echo" to 12, "bass" to 20)),
     GenrePreset("Soft Spoken", "Spoken", "Intelligible, close and restrained", mapOf("compressor" to 58, "eq" to 62, "reverb" to 4, "echo" to 0, "bass" to 14)),
-    GenrePreset("Dancehall Bounce", "Dancehall", "Punchy vocal with rhythmic delay and warm low mids", mapOf("compressor" to 62, "eq" to 58, "reverb" to 14, "echo" to 42, "bass" to 38, "saturation" to 22, "deesser" to 32)),
+    GenrePreset("Dancehall Bounce", "Dancehall", "Punchy vocal with rhythmic delay and warm low mids", mapOf("compressor" to 62, "eq" to 58, "reverb" to 14, "echo" to 42, "bass" to 38, "saturation" to 22, "deesser" to 10)),
     GenrePreset("UK Drill Focus", "Drill", "Dry, tight and forward with controlled low end", mapOf("compressor" to 76, "eq" to 68, "reverb" to 5, "echo" to 8, "bass" to 12, "saturation" to 18, "limiter" to 58)),
     GenrePreset("Lo-fi Intimate", "Lo-fi", "Softened top end, warm body and close ambience", mapOf("compressor" to 38, "eq" to 32, "reverb" to 22, "echo" to 16, "bass" to 42)),
     GenrePreset("Indie Air", "Indie", "Open vocal with restrained room ambience", mapOf("compressor" to 28, "eq" to 62, "reverb" to 34, "echo" to 10, "bass" to 18)),
-    GenrePreset("Soulful Lead", "Soul", "Smooth dynamics, warm body and expressive room", mapOf("compressor" to 44, "eq" to 52, "reverb" to 36, "echo" to 22, "bass" to 34, "deesser" to 28)),
+    GenrePreset("Soulful Lead", "Soul", "Smooth dynamics, warm body and expressive room", mapOf("compressor" to 44, "eq" to 52, "reverb" to 36, "echo" to 22, "bass" to 34, "deesser" to 8)),
     GenrePreset("Choir Bed", "Choir", "Soft, spacious starting point for harmony tracks", mapOf("compressor" to 32, "eq" to 48, "reverb" to 58, "echo" to 12, "bass" to 20)),
-    GenrePreset("Bright Female Pop", "Pop", "Clear presence, smooth sibilance and controlled air", mapOf("compressor" to 48, "eq" to 72, "reverb" to 20, "echo" to 14, "bass" to 14, "deesser" to 48, "limiter" to 42)),
+    GenrePreset("Bright Female Pop", "Pop", "Clear presence, smooth sibilance and controlled air", mapOf("compressor" to 48, "eq" to 72, "reverb" to 20, "echo" to 14, "bass" to 14, "deesser" to 15, "limiter" to 42)),
     GenrePreset("Afro Soul", "Afro Soul", "Warm rounded vocal with organic room ambience", mapOf("compressor" to 40, "eq" to 54, "reverb" to 30, "echo" to 18, "bass" to 38)),
 )
 private val G_EQ = mapOf("Rap" to "Vocal clarity", "Amapiano" to "Mid-range scoop", "Trap" to "Low and high boost", "Pop" to "Brightness", "Drill" to "Vocal clarity", "Lo-fi" to "Vocal clarity")
