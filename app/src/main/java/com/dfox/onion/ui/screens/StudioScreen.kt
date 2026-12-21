@@ -78,6 +78,7 @@ private val ModeActiveFg = Color(0xFFCD71DB)
 fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () -> Unit, onReview: () -> Unit, onSaved: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val eng by vm.engineState.collectAsStateWithLifecycle()
+    val readout = remember { ReadoutClock() }   // the smoothed clock shown in the top readout
     val p = ui.projects.firstOrNull { it.id == id }
     if (p == null) { if (ui.loaded) LaunchedEffect(Unit) { onBack() }; return }   // before projects finish loading (after Android restores the app) just wait
     val ctx = LocalContext.current
@@ -218,7 +219,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
             // Time readout
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    fmtTime(eng.positionSec), fontFamily = FontFamily.Monospace, fontSize = 19.sp,
+                    fmtTime(if (eng.playing || eng.recording) readout.sec else eng.positionSec), fontFamily = FontFamily.Monospace, fontSize = 19.sp,
                     color = if (eng.recording) C.Rec else Color.White, fontWeight = FontWeight.Medium,
                 )
                 if (eng.recording) {
@@ -247,6 +248,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                         cropStartMs = p.cropStartMs, cropEndMs = p.cropEndMs,
                         livePeaks = livePeaks, recordFrom = recordFrom, hScroll = hScroll, actions = actions,
                         mergeMarks = marks.toSet(),
+                        readout = readout,
                     )
                 }
                 // Drawn after the timeline so it sits on top of it. The Merge button exists only while exactly two clips are marked.

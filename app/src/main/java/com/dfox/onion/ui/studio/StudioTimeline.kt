@@ -97,6 +97,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -106,6 +107,12 @@ private val PlayheadWhite = Color.White
 
 /** The engine's latest reported position and the time it was seen, for the per-frame smoothing of the playhead. */
 private class PosClock { var pos = 0f; var at = 0L }
+
+/**
+ * The smoothed playhead time shown in the top readout, so the clock and the playhead read one value.
+ * Written at most once per 0.1 s step, so the screen only recomposes as often as the readout changes.
+ */
+class ReadoutClock { var sec by mutableFloatStateOf(0f) }
 private val InfoW = 104.dp
 private val RowH = 76.dp
 private val HandleInset = 8.dp
@@ -244,6 +251,7 @@ fun StudioTimeline(
     mergeMarks: Set<String> = emptySet(),
     cropStartMs: Int? = null,
     cropEndMs: Int? = null,
+    readout: ReadoutClock = remember { ReadoutClock() },
 ) {
     val density = LocalDensity.current
     val span = remember(tracks) { timelineSpanMs(tracks) }
@@ -289,18 +297,21 @@ fun StudioTimeline(
         LaunchedEffect(live, ppsPx, vwPx) {
             if (!live) return@LaunchedEffect
             smoothSec = enginePos
+            readout.sec = enginePos
             var last = 0L
             while (true) {
                 val now = withFrameNanos { it }
                 val dt = if (last == 0L) 0f else (now - last) / 1_000_000_000f
                 last = now
                 val target = clock.pos + (now - clock.at) / 1_000_000_000f   // where the engine's clock says we are right now
-                var s = smoothSec + dt
-                val err = target - s
-                s = if (abs(err) > 0.3f) target else s + err * 0.12f          // far off = a seek or a loop: jump; otherwise ease in
-                smoothSec = max(0f, s)
+                val err = target - smoothSec
+                // Time-based ease: the same glide at 60, 90 or 120 Hz. A seek or loop (more than 0.6 s off) still jumps.
+                smoothSec = max(0f, if (abs(err) > 0.6f) target else smoothSec + err * (1f - exp(-dt / 0.06f)))
+                // Only the readout's 0.1 s step is pushed to Compose; the playhead itself is drawn each frame.
+                if (kotlin.math.floor(smoothSec * 10f) != kotlin.math.floor(readout.sec * 10f)) readout.sec = smoothSec
                 val a = anchorPx.coerceIn(min(vwPx * .35f, with(density) { 140.dp.toPx() }), vwPx * .6f)
-                hScroll.scrollTo(max(0f, smoothSec * ppsPx - a).toInt())
+                // Round once, and draw the playhead from this same applied scroll, so the track and the head never disagree by a pixel.
+                hScroll.scrollTo(max(0f, smoothSec * ppsPx - a).roundToInt())
             }
         }
         // Zooming keeps the playhead where it is on screen.

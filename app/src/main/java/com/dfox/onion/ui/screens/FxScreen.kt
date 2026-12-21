@@ -141,7 +141,8 @@ private fun FxChipsPage(vm: OnionViewModel, id: String, track: Track) {
     val voice = track.voiceUi()
     var flashed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(flashed) { if (flashed != null) { delay(450); flashed = null } }
-    var drag by remember(voice.tune, track.id) { mutableFloatStateOf(voice.tune.toFloat()) }
+    val tuneNow = if (track.audioFile == null) ui.liveTune else voice.tune
+    var drag by remember(tuneNow, track.id) { mutableFloatStateOf(tuneNow.toFloat()) }
     val busy = ui.vocalBusy != null
 
     Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp)) {
