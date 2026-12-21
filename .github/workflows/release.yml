@@ -1,11 +1,12 @@
 name: Release build (APK + AAB)
 on:
+  push: { branches: [main] }
   workflow_dispatch:
     inputs:
       versionCode:
-        description: "Play versionCode (must be higher than your last upload)"
-        required: true
-        default: "38"
+        description: "Play versionCode (higher than your last upload). Empty = 37 + run number"
+        required: false
+        default: ""
 
 # Repository secrets to create (Settings > Secrets and variables > Actions):
 #   ONION_KEYSTORE_BASE64    upload keystore, base64:  base64 -w0 upload.jks
@@ -74,7 +75,10 @@ jobs:
           ONION_KEYSTORE_PASSWORD: ${{ secrets.ONION_KEYSTORE_PASSWORD }}
           ONION_KEY_ALIAS: ${{ secrets.ONION_KEY_ALIAS }}
           ONION_KEY_PASSWORD: ${{ secrets.ONION_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease bundleRelease -Ponion.versionCode=${{ inputs.versionCode }} --stacktrace
+          VERSION_INPUT: ${{ inputs.versionCode }}
+        run: |
+          VERSION_CODE="${VERSION_INPUT:-$((37 + GITHUB_RUN_NUMBER))}"
+          ./gradlew assembleRelease bundleRelease -Ponion.versionCode="$VERSION_CODE" --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
