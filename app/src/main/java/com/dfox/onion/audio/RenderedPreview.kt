@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.audibleEffects
+import com.dfox.onion.data.playbackFile
 import java.io.File
 import java.security.MessageDigest
 
@@ -16,11 +17,11 @@ import java.security.MessageDigest
  */
 fun renderKey(p: Project): String {
     val sb = StringBuilder()
-    sb.append("lv=").append(AutoLevel.VERSION).append("|fx=3|")   // fx: bump when effect voicing changes, so old renders are not reused
+    sb.append("lv=").append(AutoLevel.VERSION).append("|fx=5|")   // fx: bump when effect voicing changes, so old renders are not reused
     sb.append("crop=").append(p.cropStartMs).append(',').append(p.cropEndMs).append('|')
     for (t in p.tracks) {
-        val file = t.audioFile?.let { File(it) }
-        sb.append(t.id).append('|').append(t.audioFile).append('|')
+        val file = t.playbackFile?.let { File(it) }
+        sb.append(t.id).append('|').append(t.playbackFile).append('|')
             .append(file?.length() ?: 0L).append(':').append(file?.lastModified() ?: 0L).append('|')
             .append(t.volume).append('|').append(t.clipVolume).append('|').append(t.pan).append('|').append(t.muted).append('|').append(t.solo).append('|')
             .append(t.offsetMs).append('|').append(t.trimStartMs).append('|').append(t.trimEndMs).append('|')

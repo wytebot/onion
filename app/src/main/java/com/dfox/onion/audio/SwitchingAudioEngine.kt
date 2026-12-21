@@ -46,6 +46,7 @@ class SwitchingAudioEngine : AudioEngine {
         old.release()
         monitor.let(engine::setMonitor)
         engine.setMonitorVolume(monitorVolume)
+        engine.setMonitorTune(tuneStrength, tuneMask)
         engine.setSonicProfile(sonicProfile, sonicStrength)
         engine.setMonitorEffects(monitorFx)
         engine.setMetronome(metronome, bpm)
@@ -62,6 +63,9 @@ class SwitchingAudioEngine : AudioEngine {
     override fun seek(sec: Float) = delegate.seek(sec)
     override fun startRecording(outputDir: java.io.File, monitor: Boolean, startSec: Float): Boolean = delegate.startRecording(outputDir, monitor, startSec)
     override fun setMonitor(on: Boolean) { monitor = on; delegate.setMonitor(on) }
+    private var tuneStrength = 0f
+    private var tuneMask = 0xFFF
+    override fun setMonitorTune(strength: Float, scaleMask: Int) { tuneStrength = strength; tuneMask = scaleMask; delegate.setMonitorTune(strength, scaleMask) }
     override fun setMonitorVolume(v: Float) { monitorVolume = v; delegate.setMonitorVolume(v) }
     override fun setSonicProfile(profile: Int, strength: Float) { sonicProfile = profile; sonicStrength = strength; delegate.setSonicProfile(profile, strength) }
     override fun outputDeviceId(): Int = delegate.outputDeviceId()

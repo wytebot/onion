@@ -72,6 +72,8 @@ data class UiState(
     val hapticsOn: Boolean = true,
     val metronomeOn: Boolean = false,
     val monitorOn: Boolean = false,
+    /** Auto Tune 0..100 for the live monitor and the next take. */
+    val liveTune: Int = 0,
     /** Live monitor level, linear gain (1.0 = 0 dB gain). */
     val monitorVolume: Float = 1f,
     /** Signed-in Google account (milestone 3). Null = signed out. */
@@ -116,6 +118,8 @@ data class UiState(
 /** Auto Clean's key-aware tuning step. Strength is on autoTune's 0..100 scale (native divides by 100). */
 private const val AUTO_CLEAN_TUNE_STRENGTH = 88
 private const val AUTO_CLEAN_RETUNE_MS = 18
+/** Higher strength snaps faster: 2 ms is the hard, obvious Auto Tune sound. */
+private fun retuneMs(strength: Int): Float = (18f * (1f - OboeAudioEngine.strong(strength) / 100f)).coerceAtLeast(2f)
 
 /** Outlives any ViewModel: the last unsaved edits are written from here when a ViewModel is cleared (see onCleared). */
 private val flushScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -276,6 +280,14 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             _ui.map { s -> liveFxTrack(openId?.let { id -> s.projects.firstOrNull { it.id == id } }, s)?.effects.orEmpty() }
                 .distinctUntilChanged().collect { engine.setMonitorEffects(it) }
         }
+        viewModelScope.launch {
+            _ui.map { s ->
+                val p = openId?.let { id -> s.projects.firstOrNull { it.id == id } }
+                Triple(s.liveTune, p?.musicalKey.orEmpty(), p?.scale.orEmpty())
+            }.distinctUntilChanged().collect { (tune, key, scale) ->
+                engine.setMonitorTune(if (tune > 0) OboeAudioEngine.strong(tune) / 100f else 0f, scaleMask(key, scale))
+            }
+        }
         ExportHub.init(app)
         CrashGuard.install(app) { _ui.value.projects }
         viewModelScope.launch { ExportHub.jobs.collect { onExportJobs(it) } }
@@ -323,7 +335,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             device?.type == AudioDeviceInfo.TYPE_BLE_SPEAKER || device?.type == AudioDeviceInfo.TYPE_USB_DEVICE || device?.type == AudioDeviceInfo.TYPE_AUX_LINE -> 4
             else -> 1
         }
-        engine.setSonicProfile(resolved, 0.65f)
+        // The automatic output EQ and level rider stay off: only effects the singer picks colour the voice.
+        engine.setSonicProfile(0, 0f)
     }
 
     fun project(id: String?): Project? = _ui.value.projects.firstOrNull { it.id == id }
@@ -388,6 +401,19 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         engine.setMonitor(false)
         syncMonitor()
         why?.let { notify(it) }
+    }
+
+    private fun scaleMask(key: String, scale: String): Int {
+        val names = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+        val tonic = names.indexOf(key.replace('♯', '#')).coerceAtLeast(0)
+        val steps = when (scale) {
+            "Minor" -> intArrayOf(0, 2, 3, 5, 7, 8, 10)
+            "Harmonic Minor" -> intArrayOf(0, 2, 3, 5, 7, 8, 11)
+            "Pentatonic Major" -> intArrayOf(0, 2, 4, 7, 9)
+            "Pentatonic Minor" -> intArrayOf(0, 3, 5, 7, 10)
+            else -> intArrayOf(0, 2, 4, 5, 7, 9, 11)
+        }
+        return steps.fold(0) { m, st -> m or (1 shl ((tonic + st) % 12)) }
     }
 
     /** The layer whose effects the live monitor plays and the next take keeps: the armed layer, else the selected vocal, else the first vocal. */
@@ -916,7 +942,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         if (tuneStrength != null) {
             replaceVocalFile(pid, tid, card.name, { src, dst ->
                 val pr = project(pid) ?: return@replaceVocalFile false
-                NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 1, pr.musicalKey.replace('♯', '#'), pr.scale, tuneStrength, 18f, 0f, 0, 0, false)
+                NativeBridge.nVocal(src.absolutePath, dst.absolutePath, 1, pr.musicalKey.replace('♯', '#'), pr.scale, OboeAudioEngine.strong((tuneStrength * 100).roundToInt()), retuneMs((tuneStrength * 100).roundToInt()), 0f, 0, 0, false)
             })
         } else {
             val cardId = "card:${premiumSlug(card.name)}"
@@ -958,7 +984,9 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             }
             is FxAct.Tune -> {
                 val v = t.voiceUi()
-                val off = v.tuneLabel == chip.label
+                val off = if (t.audioFile == null) _ui.value.liveTune == a.strength else v.tuneLabel == chip.label
+                _ui.update { it.copy(liveTune = if (off) 0 else a.strength) }
+                if (t.audioFile == null) { notify("${chip.label} ${if (off) "off" else "on for Monitor and the next take"}"); return }
                 setVoice(pid, t, chip.pro, tune = if (off) 0 else a.strength, tuneLabel = if (off) null else chip.label, shift = null, shiftLabel = null)
             }
             is FxAct.Shift -> {
@@ -1001,6 +1029,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val t = project(pid)?.tracks?.firstOrNull { it.id == tid } ?: return
         if (t.kind == TrackKind.Beat) { notify("Auto Tune is for vocal tracks"); return }
         val s = strength.coerceIn(0, 100)
+        _ui.update { it.copy(liveTune = s) }
+        if (t.audioFile == null) return   // nothing recorded yet: heard in Monitor, applied to the next take
         setVoice(pid, t, true, tune = s, tuneLabel = if (s > 0) "Auto Tune $s%" else null, shift = null, shiftLabel = null)
     }
 
@@ -1149,6 +1179,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             }
             _ui.update { it.copy(armedTrackId = null, selectedTrackId = placedId) }
             engine.seek(endSec)
+            _ui.value.liveTune.takeIf { it > 0 }?.let { setAutoTune(pid, placedId, it) }
             return
         }
         // The plan can change while a take is being recorded. Check before any layer is added, and never leave the take behind
@@ -1161,11 +1192,12 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         }
         val n = (project(pid)?.tracks?.count { it.kind == TrackKind.Vocal } ?: 0) + 1
         // The new layer keeps the effects the singer heard in Monitor (pitch is baked offline and was not part of the live sound).
-        val heard = liveFxTrack(project(pid), _ui.value)?.effects?.filterKeys { it != "pitch" }.orEmpty()
+        val heard = if (com.dfox.onion.data.RAW_VOCALS) emptyMap() else liveFxTrack(project(pid), _ui.value)?.effects?.filterKeys { it != "pitch" }.orEmpty()
         val nid = addTrack(pid, "Vocal $n", TrackKind.Vocal, take.durationSec, file)
         if (nid == null) { refuse("the layer limit was reached"); return }   // addTrack already refused: undo the file here too
         if (heard.isNotEmpty() || startMs > 0) edit(pid) { pr -> pr.copy(tracks = pr.tracks.map { if (it.id == nid) it.copy(effects = if (heard.isNotEmpty()) heard else it.effects, offsetMs = startMs) else it }) }
         engine.seek(endSec)
+        _ui.value.liveTune.takeIf { it > 0 }?.let { setAutoTune(pid, nid, it) }
     }
     /** Stop button / leaving the Studio: a running recording is finished and kept as a take, never silently dropped. */
     fun stopAll(pid: String) {
@@ -1589,7 +1621,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             // Spectral denoise (STFT Wiener gain, noise profile from the quietest frames).
             "denoise" -> NativeBridge.nVocal(i, o, 6, "", "", s, 0f, 0f, 0, 0, false)
             // The whole take to the project's key and scale.
-            "autoKey" -> NativeBridge.nVocal(i, o, 1, k, sc, s, 18f, 0f, 0, 0, false)
+            "autoKey" -> NativeBridge.nVocal(i, o, 1, k, sc, OboeAudioEngine.strong((s * 100).roundToInt()), retuneMs((s * 100).roundToInt()), 0f, 0, 0, false)
             // Rumble cut, boxiness and harsh-presence dips, air restore.
             "phoneMic" -> NativeBridge.nVocal(i, o, 9, "", "", s, 0f, 0f, 0, 0, false)
             // De-clip, then plosive and breath control, in one float pass.
@@ -1625,7 +1657,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (tune > 0) {
                 val o = if (steps.isEmpty()) dst else temp()
-                if (!NativeBridge.nVocal(from.absolutePath, o.absolutePath, 1, key, pr.scale, tune / 100f, 18f, 0f, 0, 0, false) || vocalCancelRequested) return false
+                if (!NativeBridge.nVocal(from.absolutePath, o.absolutePath, 1, key, pr.scale, OboeAudioEngine.strong(tune), retuneMs(tune), 0f, 0, 0, false) || vocalCancelRequested) return false
                 from = o
             }
             for ((idx, st) in steps.withIndex()) {

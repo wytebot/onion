@@ -36,6 +36,7 @@ interface AudioEngine {
     fun startRecording(outputDir: java.io.File, monitor: Boolean, startSec: Float): Boolean
     fun setMonitor(on: Boolean)
     /** Level of the live monitor only (linear gain). The recorded take is not changed. */
+    fun setMonitorTune(strength: Float, scaleMask: Int) {}
     fun setMonitorVolume(v: Float) {}
     /** Output profile: 0 auto/neutral, 1 phone speaker, 2 earpiece, 3 headphones, 4 external speaker. */
     fun setSonicProfile(profile: Int, strength: Float = 0.65f) {}

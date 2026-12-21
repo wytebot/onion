@@ -32,6 +32,7 @@ object NativeBridge {
     external fun nSetMetronome(h: Long, on: Boolean, bpm: Int)
     external fun nSetMonitor(h: Long, on: Boolean)
     /** Opens the microphone only to feed the headphones (no take). Blocking: call off the main thread. */
+    external fun nSetMonitorTune(h: Long, strength: Float, scaleMask: Int)
     external fun nSetMonitorVolume(h: Long, v: Float)
     external fun nSetSonicProfile(h: Long, profile: Int, strength: Float)
     external fun nStartMonitor(h: Long): Boolean

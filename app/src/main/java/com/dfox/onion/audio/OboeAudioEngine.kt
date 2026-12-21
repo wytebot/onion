@@ -5,6 +5,7 @@ import com.dfox.onion.data.EffectState
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.effectiveVolume
 import com.dfox.onion.data.audibleEffects
+import com.dfox.onion.data.playbackFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,16 +69,18 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         class FxArgs(val enabled: Boolean, val amount: Float, val mix: Float, val preset: String)
 
         /**
-         * What the controls say is what the DSP gets: Amount 30 is 30 and Mix 14% is 14%. An earlier version bent both upwards
-         * (a 14% reverb mix reached the DSP as 57%). An unset Mix takes the value the FX page shows for it.
+         * Amount and Mix are boosted by [strong]. An unset Mix takes the value the FX page shows for it, boosted the same way.
          * This one function feeds the live monitor, playback and exports, so all three sound the same.
          */
         fun fxArgs(st: EffectState?, key: String? = null): FxArgs {
             val enabled = st?.enabled == true
-            val amount = (st?.amount ?: 50).coerceIn(0, 100).toFloat()
-            val mix = (st?.mix ?: SHOWN_MIX[key])?.coerceIn(0, 100)?.toFloat() ?: -1f
+            val amount = strong(st?.amount ?: 50)
+            val mix = (st?.mix ?: SHOWN_MIX[key])?.let { strong(it) } ?: -1f
             return FxArgs(enabled, amount, mix, st?.preset ?: "")
         }
+
+        /** Front-loaded slider response: a small move is clearly audible (10 -> 40, 25 -> 57, 50 -> 76); 0 and 100 are unchanged. */
+        fun strong(v: Int): Float = (100.0 * Math.pow(v.coerceIn(0, 100) / 100.0, 0.4)).toFloat()
 
         /** Keep in step with DEFAULT_MIX in FxScreen.kt. */
         private val SHOWN_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 35, "reverb" to 14, "stereo" to 45, "spring" to 25)
@@ -187,7 +190,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         }
         lastProject = project
         for (t in project.tracks) {
-            val source = t.audioFile ?: continue
+            val source = t.playbackFile ?: continue
             val file = resolveAudio(project, t, source)
             val sig = paramSig(t)
             if (loaded[t.id] == file) {
@@ -276,6 +279,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
 
     override fun setMonitor(on: Boolean) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitor(it, on) } }
 
+    override fun setMonitorTune(strength: Float, scaleMask: Int) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitorTune(it, strength, scaleMask) } }
     override fun setMonitorVolume(v: Float) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitorVolume(it, v) } }
     override fun setSonicProfile(profile: Int, strength: Float) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetSonicProfile(it, profile.coerceIn(0, 4), strength.coerceIn(0f, 1f)) } }
     override fun outputDeviceId(): Int = handle.takeIf { it != 0L }?.let { NativeBridge.nOutputDeviceId(it) } ?: 0
@@ -297,6 +301,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
     /** Pushes only the monitor effects that changed. Keys that vanished are switched off. Same shaping as a track's effects, so what is heard is what is recorded. */
     override fun setMonitorEffects(effects: Map<String, EffectState>) {
         val h = handle.takeIf { it != 0L } ?: return
+        if (com.dfox.onion.data.RAW_VOCALS) return              // the monitor is the dry mic
         for (def in com.dfox.onion.data.EFFECTS) {
             val key = def.key
             if (key == "pitch") continue                       // baked offline after the take, not live

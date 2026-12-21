@@ -4,6 +4,7 @@ import com.dfox.onion.data.EFFECTS
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.effectiveVolume
 import com.dfox.onion.data.audibleEffects
+import com.dfox.onion.data.playbackFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
@@ -52,7 +53,7 @@ object OfflineRenderer {
         NativeBridge.nOfflineSetTempo(s.handle, project.bpm)   // tempo-synced echo needs the project tempo too
         try {
             for (t in project.tracks) {
-                val source = t.audioFile ?: continue
+                val source = t.playbackFile ?: continue
                 val file = OboeAudioEngine.ensureBaked(project, t, source)   // waits for the bake: never render unbaked audio
                 if (file == null || !NativeBridge.nOfflineSetTrack(s.handle, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)) {
                     s.close(); return null
