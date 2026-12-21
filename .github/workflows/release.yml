@@ -35,7 +35,7 @@ jobs:
           if [ ! -f google-services.json ] && [ ! -f google.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > google-services.json
           fi
-          ls google-services.json google.json 2>/dev/null || { echo "::error::google-services.json missing from the project root"; exit 1; }
+          [ -f google-services.json ] || [ -f google.json ] || { echo "::error::google-services.json missing from the project root"; exit 1; }
 
       - name: Check signing secrets are set
         env:
