@@ -14,11 +14,11 @@
       },
       "oauth_client": [
         {
-          "client_id": "471764242426-4ptrvlf1itg32j5csel8b6ufij3ni0q4.apps.googleusercontent.com",
+          "client_id": "471764242426-61as45o5gcj5d6gtl9u50oac057u23p1.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.onion001.studio",
-            "certificate_hash": "8c210bc5bda6329259e4c682de650bb32e40ac6f"
+            "certificate_hash": "47682fdb8dd5e41973af1aff98306f809ea542e3"
           }
         },
         {
