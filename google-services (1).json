@@ -7,6 +7,43 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:471764242426:android:b951a03293ab9064161e43",
+        "android_client_info": {
+          "package_name": "com.onion001.studio"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "471764242426-61as45o5gcj5d6gtl9u50oac057u23p1.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.onion001.studio",
+            "certificate_hash": "47682fdb8dd5e41973af1aff98306f809ea542e3"
+          }
+        },
+        {
+          "client_id": "471764242426-129sr7u3v91tuv9lkbh9uno6hikrpnah.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBODuXBRIu82ZxJnGVSL6KW5LxYehDtmc8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "471764242426-129sr7u3v91tuv9lkbh9uno6hikrpnah.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:471764242426:android:e53f81184195ffca161e43",
         "android_client_info": {
           "package_name": "om.onion001.studio"
