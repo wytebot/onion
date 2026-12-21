@@ -1,6 +1,7 @@
 #include "mixer.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <chrono>
 #include <unistd.h>
 
@@ -291,6 +292,8 @@ void Mixer::renderChunk(float* out, int32_t n, SpscRing* mon) {
     // The monitor is added after the limiter, so it keeps its own latency.
     if (mon && monitorOn_.load(std::memory_order_relaxed) && (recording_.load(std::memory_order_relaxed) || idleMon_.load(std::memory_order_relaxed)))
         addMonitor(out, n, mon);
+    // Device-aware perceptual output stage. Fixed-state, allocation-free and callback-safe.
+    processSonic(out, n);
 
     const int64_t np = base + n;
     if (!recording_.load(std::memory_order_relaxed) && np >= total_.load(std::memory_order_relaxed)) {
@@ -302,10 +305,95 @@ void Mixer::renderChunk(float* out, int32_t n, SpscRing* mon) {
     }
 }
 
+// Soft knee for the boosted live monitor: linear below 0.9, then a smooth bend that approaches 0.999 and never reaches 1.0.
+inline float monitorKnee(float x) {
+    if (!std::isfinite(x)) return 0.f;
+    const float a = std::fabs(x);
+    if (a <= 0.9f) return x;
+    const float y = 0.9f + 0.099f * std::tanh((a - 0.9f) / 0.099f);
+    return x < 0.f ? -y : y;
+}
+
+// The mic and the speaker run on separate clocks, so the mic ring slowly gains or loses frames. Reading the ring at a
+// ratio that follows its fill level (linear interpolation) pulls the fill back to a 15 ms target without the hard jumps
+// that used to click. The ratio stays within +-0.2%, far too small to hear as pitch.
+void Mixer::monResample(SpscRing* mon, float* dst, int32_t n) {
+    const double target = (double)rate_ * 0.015;
+    const double buffered = (double)monQn_ + (double)mon->available();
+    const double err = std::max(-1.0, std::min(1.0, (buffered - target) / target));
+    const double r = 1.0 + 0.002 * err;
+    const int32_t want = (int32_t)std::ceil((double)n * r) + 2;
+    if (monQn_ < want) {
+        const int32_t need = std::min(want - monQn_, kMonQMax - monQn_);
+        monQn_ += (int32_t)mon->read(monQ_ + monQn_, (size_t)std::max(0, need));
+    }
+    // Stage index 0 is monPrev_, index k is monQ_[k-1]. Positions past the queue read as silence.
+    const int32_t S = 1 + monQn_;
+    auto at = [&](int32_t k) { return k == 0 ? monPrev_ : monQ_[k - 1]; };
+    for (int32_t i = 0; i < n; i++) {
+        const double p = monFrac_ + (double)i * r;
+        const int32_t k = (int32_t)p;
+        const float f = (float)(p - (double)k);
+        float v = 0.f;
+        if (k + 1 < S) v = at(k) + (at(k + 1) - at(k)) * f;
+        else if (k < S) v = at(k) * (1.f - f);
+        dst[i] = std::isfinite(v) ? v : 0.f;
+    }
+    const double pos = monFrac_ + (double)n * r;
+    const int32_t c = (int32_t)pos;
+    if (c <= monQn_) {
+        if (c > 0) {
+            monPrev_ = monQ_[c - 1];
+            std::memmove(monQ_, monQ_ + c, (size_t)(monQn_ - c) * sizeof(float));
+            monQn_ -= c;
+        }
+        monFrac_ = pos - (double)c;
+    } else {
+        // The mic ran dry: start again from silence at the current position, so the gap is silent, not a repeated frame.
+        monPrev_ = 0.f; monQn_ = 0; monFrac_ = pos - (double)c;
+    }
+}
+
+void Mixer::processSonic(float* out, int32_t n) {
+    const int profile = sonicProfile_.load(std::memory_order_relaxed);
+    const float amount = sonicStrength_.load(std::memory_order_relaxed);
+    if (profile == 0 || amount <= 0.001f) return; // neutral/auto not resolved: preserve the original mix
+    const float lowHz = profile == 2 ? 190.f : (profile == 1 ? 115.f : 85.f);
+    const float midHz = profile == 2 ? 1800.f : 1100.f;
+    const float aLow = 1.f - std::exp(-6.2831853f * lowHz / (float)rate_);
+    const float aMid = 1.f - std::exp(-6.2831853f * midHz / (float)rate_);
+    const float strength = amount;
+    const float lowBoost = profile == 1 ? 0.10f : (profile == 2 ? -0.16f : (profile == 4 ? 0.04f : 0.f));
+    const float midBoost = profile == 1 ? 0.13f : (profile == 2 ? 0.18f : (profile == 4 ? 0.06f : 0.f));
+    const float highBoost = profile == 1 ? 0.08f : (profile == 2 ? 0.06f : (profile == 4 ? 0.04f : 0.f));
+    const float ceiling = profile == 3 ? 0.89125094f : 0.89125094f; // -1 dBFS sample ceiling; conservative on tiny transducers too
+    const float attack = std::exp(-1.f / (0.003f * (float)rate_));
+    const float release = std::exp(-1.f / (0.090f * (float)rate_));
+    for (int32_t i = 0; i < n; ++i) {
+        float x[2] = {out[2*i], out[2*i+1]};
+        float peak = std::max(std::fabs(x[0]), std::fabs(x[1]));
+        sonicEnv_ = peak > sonicEnv_ ? attack * sonicEnv_ + (1.f-attack)*peak : release * sonicEnv_ + (1.f-release)*peak;
+        // Gentle level rider only when signal is already healthy; never amplify silence/noise.
+        const float target = sonicEnv_ > 0.10f ? std::min(1.18f, 0.92f / sonicEnv_) : 1.f;
+        sonicGain_ += (target - sonicGain_) * (target < sonicGain_ ? 0.035f : 0.0015f);
+        for (int ch=0; ch<2; ++ch) {
+            sonicLow_[ch] += aLow * (x[ch] - sonicLow_[ch]);
+            sonicMid_[ch] += aMid * (x[ch] - sonicMid_[ch]);
+            const float low = sonicLow_[ch];
+            const float mid = sonicMid_[ch] - low;
+            const float high = x[ch] - sonicMid_[ch];
+            float y = x[ch] + strength * (lowBoost*low + midBoost*mid + highBoost*high);
+            y *= sonicGain_;
+            // Smooth soft knee followed by a hard safety ceiling.
+            const float a = std::fabs(y);
+            if (a > ceiling * 0.78f) { const float over = a - ceiling*0.78f; y = std::copysign(ceiling*0.78f + (ceiling*0.22f)*std::tanh(over/(ceiling*0.22f)), y); }
+            out[2*i+ch] = std::max(-ceiling, std::min(ceiling, y));
+        }
+    }
+}
+
 void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
-    if (flushMonitor_.exchange(false)) { mon->discard(mon->available()); monFx_->requestReset(); }
-    size_t avail = mon->available();
-    if (avail > (size_t)n * 4) mon->discard(avail - (size_t)n * 2);  // keep monitor latency bounded
+    if (flushMonitor_.exchange(false)) { mon->discard(mon->available()); monFx_->requestReset(); monQn_ = 0; monPrev_ = 0.f; monFrac_ = 0.0; }
     monFx_->setTempo((float)bpm_.load(std::memory_order_relaxed));
     const bool fx = monFx_->active();   // also true while a switched-off effect fades or a tail rings out
     const float from = monGainCur_, to = monGain_.load(std::memory_order_relaxed);
@@ -314,19 +402,18 @@ void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
     int32_t done = 0;
     while (done < n) {
         const int32_t chunk = std::min<int32_t>(n - done, 2048);
-        const size_t got = mon->read(monTmp_, (size_t)chunk);
+        monResample(mon, monTmp_, chunk);   // always a full chunk: a dry mic gives silence, not a short block
         if (!fx) {
-            for (size_t i = 0; i < got; i++) { const float v = monTmp_[i] * (from + step * (float)(done + (int32_t)i + 1)); out[2 * (done + i)] += v; out[2 * (done + i) + 1] += v; }
-            if ((int32_t)got < chunk) break;
+            for (int32_t i = 0; i < chunk; i++) { const float v = monTmp_[i] * (from + step * (float)(done + i + 1)); out[2 * (done + i)] += v; out[2 * (done + i) + 1] += v; }
         } else {
             // Mono mic into the stereo chain. Missing frames are silence, so echo and reverb tails keep ringing after the voice stops.
-            for (int32_t i = 0; i < chunk; i++) { const float v = (size_t)i < got ? monTmp_[i] : 0.f; monSt_[2 * i] = v; monSt_[2 * i + 1] = v; }
+            for (int32_t i = 0; i < chunk; i++) { const float v = monTmp_[i]; monSt_[2 * i] = v; monSt_[2 * i + 1] = v; }
             monFx_->process(monSt_, chunk);
             for (int32_t i = 0; i < 2 * chunk; i++) { const float v = monSt_[i] * (from + step * (float)(done + i / 2 + 1)); out[2 * (size_t)done + i] += std::isfinite(v) ? v : 0.f; }
         }
         done += chunk;
     }
-    if (fx || from > 1.f || to > 1.f) for (int32_t i = 0; i < 2 * n; i++) out[i] = std::max(-1.f, std::min(1.f, out[i]));   // effects or the fader can boost; never clip the stream
+    if (fx || from > 1.f || to > 1.f) for (int32_t i = 0; i < 2 * n; i++) out[i] = monitorKnee(out[i]);   // effects or the fader can boost (up to +18 dB): bend the peaks, don't hard-clip them
 }
 
 void Mixer::render(float* out, int32_t frames, SpscRing* mon) {
@@ -334,6 +421,7 @@ void Mixer::render(float* out, int32_t frames, SpscRing* mon) {
     // Transport stopped but the mic is open for monitoring: no beat, only the live voice (through the monitor effects).
     if (!running_.load(std::memory_order_acquire)) {
         if (mon && monitorOn_.load(std::memory_order_relaxed) && idleMon_.load(std::memory_order_relaxed)) addMonitor(out, frames, mon);
+        processSonic(out, frames);
         return;
     }
     for (int32_t done = 0; done < frames && running_.load(std::memory_order_acquire);) {
