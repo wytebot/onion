@@ -1,5 +1,8 @@
 package com.dfox.onion.ui.studio
 
+import kotlinx.coroutines.Job
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -206,6 +209,7 @@ private class Metrics(
     val viewportPx: Float,
     val marks: Set<String> = emptySet(),
     val crop: CropView = CropView(0f, 0f, false, false),
+    val grab: BooleanArray = BooleanArray(1),
 ) {
     fun snapSec(sec: Float): Float {
         if (!snapOn) return sec
@@ -263,12 +267,15 @@ fun StudioTimeline(
     var anchorPx by remember { mutableFloatStateOf(0f) }
     var smoothSec by remember { mutableFloatStateOf(eng.positionSec) }   // per-frame position while playing or recording
     val scope = rememberCoroutineScope()
+    val fling = ScrollableDefaults.flingBehavior()
+    var flingJob by remember { mutableStateOf<Job?>(null) }
+    val grab = remember { BooleanArray(1) }   // a lane is dragging a crop line, so don't pan
     val zoomNow by rememberUpdatedState(dpPerSec)
     val onZoomNow by rememberUpdatedState(onZoom)
 
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val vwPx = (constraints.maxWidth - infoPx).coerceAtLeast(60f)
-        val m = Metrics(ppsPx, dpPerSec, live, cropMode, snapOn, gridOn, bpm, selectedId, armedId, hScroll, vwPx, mergeMarks, cropView)
+        val m = Metrics(ppsPx, dpPerSec, live, cropMode, snapOn, gridOn, bpm, selectedId, armedId, hScroll, vwPx, mergeMarks, cropView, grab)
 
         // While playing or recording the tracks scroll under the playhead so it stays where it was; stopped, it just marks the spot.
         LaunchedEffect(live) { if (live) anchorPx = (eng.positionSec * ppsPx - hScroll.value).coerceIn(0f, vwPx) }
@@ -348,31 +355,42 @@ fun StudioTimeline(
 
         Column(
             Modifier.fillMaxSize()
-            // Any spot on the timeline pans it sideways: the ruler, the "Add layer" row, the track labels and the empty space under the tracks,
-            // not only the clips. A drag that a clip, a lane, a list scroll or a handle already took is left alone (the lanes pan on their own).
+            // One handler pans the whole timeline, from the ruler, lanes, labels and empty space. It looks first (Initial pass), so a
+            // touch during a fling only stops it, and lifted clips, trim handles and crop lines are left to the lane that holds them.
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val slop = 26.dp.toPx()
-                    var sx = 0f
-                    var sy = 0f
-                    var mode = 0            // 0 undecided, 1 we pan, -1 someone else's drag
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    grab[0] = false
+                    val caught = flingJob?.isActive == true
+                    flingJob?.cancel()
+                    if (caught) down.consume()
+                    val tracker = VelocityTracker()
+                    var total = Offset.Zero
+                    var panning = false
+                    tracker.addPosition(down.uptimeMillis, total)
                     while (true) {
-                        val ev = awaitPointerEvent()
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (ev.changes.count { it.pressed } >= 2 || ch.changedToUp() || !ch.pressed) break
-                        if (mode == 0) {
-                            if (ch.isConsumed) { mode = -1; continue }
-                            val d = ch.positionChange()
-                            sx += d.x; sy += d.y
-                            if (abs(sx) > slop || abs(sy) > slop) {
-                                mode = if (abs(sx) > abs(sy)) 1 else -1
-                                if (mode == 1) { ch.consume(); hScroll.dispatchRawDelta(-sx) }
+                        if (ev.changes.count { it.pressed } >= 2 || drag != null || grab[0]) break
+                        val d = ch.positionChange()
+                        total += d
+                        tracker.addPosition(ch.uptimeMillis, total)
+                        if (ch.changedToUp() || !ch.pressed) {
+                            if (panning || caught) ch.consume()
+                            if (panning && !mNow.live) {
+                                val vx = tracker.calculateVelocity().x
+                                flingJob = scope.launch { hScroll.scroll { with(fling) { performFling(-vx) } } }
                             }
-                        } else if (mode == 1) {
-                            ch.consume()
-                            hScroll.dispatchRawDelta(-ch.positionChange().x)
-                        } else continue
+                            break
+                        }
+                        if (!panning) {
+                            val slop = viewConfiguration.touchSlop
+                            if (abs(total.x) > slop && abs(total.x) > abs(total.y)) {
+                                panning = true
+                                hScroll.dispatchRawDelta(-total.x)
+                            } else if (abs(total.y) > slop) break   // vertical: the track list takes it
+                        } else hScroll.dispatchRawDelta(-d.x)
+                        if (panning || caught) ch.consume()
                     }
                 }
             }
@@ -430,6 +448,7 @@ fun StudioTimeline(
                     if (live) return@pointerInput
                     detectDragGestures(
                         onDragStart = {
+                            flingJob?.cancel()
                             headViewX = (eng.positionSec * ppsPx - hScroll.value).coerceIn(0f, vwPx)
                             headOverride = eng.positionSec
                             headDragging = true
@@ -466,7 +485,7 @@ fun StudioTimeline(
                             .width(knobW).fillMaxHeight()
                             .pointerInput(edge, ppsPx, vwPx, snapOn, bpm) {
                                 detectDragGestures(
-                                    onDragStart = { actions.onCropBegin(); viewX = (if (edge == CropEdge.Start) cropNow.startSec else cropNow.endSec) * ppsPx - hScroll.value },
+                                    onDragStart = { flingJob?.cancel(); actions.onCropBegin(); viewX = (if (edge == CropEdge.Start) cropNow.startSec else cropNow.endSec) * ppsPx - hScroll.value },
                                     onDrag = { change, amount ->
                                         change.consume()
                                         viewX = (viewX + amount.x).coerceIn(0f, vwPx)
@@ -660,38 +679,8 @@ private fun TrackRow(
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(m.hScroll)) {
+        Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(m.hScroll, enabled = false)) {
             Lane(parts, m, widthDp, active, setDrag, actions, color)
-        }
-    }
-}
-
-/**
- * Pan the timeline from a lane. A horizontal drag moves the whole timeline, from anywhere on the lane, clip or empty.
- * A vertical drag is left alone, so the track list still scrolls up and down. The first movement decides which it is.
- */
-@Suppress("UNUSED_PARAMETER")
-private suspend fun AwaitPointerEventScope.panTimeline(
-    pointerId: PointerId, x0: Float, y0: Float, slopPx: Float, hScroll: ScrollState,
-) {
-    // Movement comes from positionChange(), never from subtracting positions saved on earlier events. A lane lives inside the content it
-    // scrolls, so its local coordinates shift every time the scroll moves; a saved position is then in a different frame from the next one,
-    // each scroll step leaked into the following delta, and the timeline alternated between moving and stalling (worse the faster the swipe).
-    // positionChange() compares both positions in the same coordinate frame.
-    var sx = 0f
-    var sy = 0f
-    var mode = 0            // 0 undecided, 1 horizontal (we take it), -1 vertical (leave it to the list)
-    drag(pointerId) { ch ->
-        val d = ch.positionChange()
-        if (mode == 0) {
-            sx += d.x; sy += d.y
-            if (abs(sx) > slopPx || abs(sy) > slopPx) {
-                mode = if (abs(sx) > abs(sy)) 1 else -1
-                if (mode == 1) { ch.consume(); hScroll.dispatchRawDelta(-sx) }   // include the movement made before the decision
-            }
-        } else if (mode == 1) {
-            ch.consume()
-            hScroll.dispatchRawDelta(-d.x)
         }
     }
 }
@@ -751,6 +740,7 @@ private fun Lane(
                         if (minOf(ds, de) <= near) {
                             val edge = if (ds <= de) CropEdge.Start else CropEdge.End
                             down.consume()
+                            c.grab[0] = true
                             act.onCropBegin()
                             drag(down.id) { ch ->
                                 ch.consume()
@@ -838,8 +828,7 @@ private fun Lane(
                             }
                             commit(a)
                         } else if (currentEvent.changes.any { it.id == down.id && it.pressed }) {
-                            panTimeline(down.id, x0, down.position.y, 8.dp.toPx(), c.hScroll)
-                            return@awaitEachGesture
+                            return@awaitEachGesture   // the timeline took the drag
                         } else {
                             val up = currentEvent.changes.firstOrNull { it.id == down.id }
                             val isTap = up != null && !up.pressed && !up.isConsumed
@@ -848,6 +837,7 @@ private fun Lane(
                                 else {
                                     val g = coords
                                     val origin = g?.localToWindow(Offset(left, 0f)) ?: Offset.Zero
+                                    act.onSeek(c.snapSec(up!!.position.x / c.ppsPx).coerceAtLeast(0f))
                                     act.onClipTap(tr, Rect(origin.x, origin.y, origin.x + (right - left), origin.y + size.height))
                                 }
                             }
@@ -870,11 +860,10 @@ private fun Lane(
                         return@awaitEachGesture
                     }
                     if (currentEvent.changes.any { it.id == down.id && it.pressed }) {
-                        panTimeline(down.id, x0, down.position.y, 8.dp.toPx(), c.hScroll)
-                        return@awaitEachGesture
+                        return@awaitEachGesture   // the timeline took the drag
                     }
                     val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                    val tapped = up != null && !up.pressed && abs(up.position.x - x0) < 8.dp.toPx()
+                    val tapped = up != null && !up.pressed && !up.isConsumed && abs(up.position.x - x0) < 8.dp.toPx()
                     if (up != null && tapped && !c.live) {
                         act.onSelect(tr.id)
                         act.onDismissMenu()
