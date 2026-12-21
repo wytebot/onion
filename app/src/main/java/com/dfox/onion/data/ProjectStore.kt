@@ -102,7 +102,7 @@ class ProjectStore(private val context: Context) {
                 kind = runCatching { TrackKind.valueOf(t.getString("kind")) }.getOrDefault(TrackKind.Vocal),
                 colorIndex = t.optInt("color"), durationSec = t.optDouble("dur", 0.0).toFloat(),
                 audioFile = t.optString("file").takeIf { !t.isNull("file") && it.isNotEmpty() },
-                volume = t.optDouble("vol", 1.0).toFloat(), clipVolume = VolumeScale.clamp(t.optDouble("clipVol", 1.0).toFloat()), pan = t.optDouble("pan", 0.0).toFloat(),
+                volume = t.optDouble("vol", 1.0).toFloat(), pan = t.optDouble("pan", 0.0).toFloat(),
                 muted = t.optBoolean("mute"), solo = t.optBoolean("solo"), offsetMs = t.optInt("offset"),
                 effects = fxFrom(t.optJSONObject("fx")), createdAt = t.optLong("created"), sourceFile = t.optString("src").takeIf { !t.isNull("src") && it.isNotEmpty() },
                 trimStartMs = t.optInt("trimStart", 0), trimEndMs = t.optInt("trimEnd", 0), fadeInMs = t.optInt("fadeIn", 0), fadeOutMs = t.optInt("fadeOut", 0), automationEnabled = t.optBoolean("autoOn", false), automationStartVolume = t.optDouble("autoStart", 1.0).toFloat(), automationEndVolume = t.optDouble("autoEnd", 1.0).toFloat(),

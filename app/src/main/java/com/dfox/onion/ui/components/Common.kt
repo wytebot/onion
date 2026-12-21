@@ -1,5 +1,6 @@
 package com.dfox.onion.ui.components
 
+import com.dfox.onion.data.VolumeScale
 import androidx.compose.foundation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -204,4 +205,10 @@ fun ProcessingDialog(title: String, detail: String?, onBackground: (() -> Unit)?
         },
         confirmButton = { if (onBackground != null) TextButton(onBackground) { Text("Continue in background", color = C.Accent) } },
     )
+}
+
+/** Live monitor level, on the same range and readout as the layer volume faders. */
+@Composable
+fun MonitorVolumeSlider(volume: Float, onChange: (Float) -> Unit) {
+    LabeledSlider("Live monitor volume", VolumeScale.linearToDb(volume), { onChange(VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(volume))
 }

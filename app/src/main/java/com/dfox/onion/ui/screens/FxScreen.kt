@@ -33,7 +33,7 @@ import com.dfox.onion.ui.components.*
 import com.dfox.onion.ui.theme.OnionColors as C
 
 private val MIXABLE_FX = setOf("bass", "saturation", "chorus", "echo", "reverb", "stereo", "flanger", "phaser", "tremolo", "bitcrusher", "autopan", "ringRobot", "ringBell", "ringTremor", "lofitape", "sweepLow", "sweepBand", "sweepTide", "voiceHigh", "voiceBaby", "voiceBehind", "exciter", "autowah", "spring", "parallel", "vocalDepth")
-private val DEFAULT_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 12, "reverb" to 14, "stereo" to 45)
+private val DEFAULT_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 35, "reverb" to 14, "stereo" to 45, "spring" to 25)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -108,8 +108,8 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Mix", color = C.Text, fontWeight = FontWeight.SemiBold)
             val laneClips = p.tracks.count { it.lane == track.lane }
-            LabeledSlider(if (laneClips > 1) "Layer volume (all $laneClips clips)" else "Volume", VolumeScale.linearToDb(track.volume), { vm.setVolume(id, track.id, VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(track.volume))
-            ClipVolumeSlider(vm, id, track, alone = laneClips > 1)
+            LabeledSlider(if (laneClips > 1) "Volume (all $laneClips clips)" else "Volume", VolumeScale.linearToDb(track.volume), { vm.setVolume(id, track.id, VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(track.volume))
+            MonitorVolumeSlider(ui.monitorVolume) { vm.setMonitorVolume(it) }
             LabeledSlider("Pan", track.pan, { vm.setPan(id, track.id, it) }, -1f..1f,
                 if (track.pan == 0f) "Centre" else if (track.pan < 0) "L ${(-track.pan * 100).toInt()}" else "R ${(track.pan * 100).toInt()}")
             LabeledSlider("Timing offset", track.offsetMs.toFloat(), { vm.setOffset(id, track.id, it.toInt()) }, -500f..500f, "${track.offsetMs} ms")
@@ -140,9 +140,9 @@ private fun FxChipsPage(vm: OnionViewModel, id: String, track: Track) {
 
     Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp)) {
         FxSectionLabel("Auto tools")
-        Text("One-tap clean-up for the selected vocal. Set how strong it is, then apply. Each one shows in the studio dock, where you can change its strength or remove it.", color = Color(0xFF8E8E96), fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 12.dp))
+        Text("One-tap clean-up for the selected vocal. Slide to set how strong it is and it applies when you let go. Each one shows in the studio dock, where you can change its strength or remove it.", color = Color(0xFF8E8E96), fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 22.dp)) {
-            AUTO_TOOLS.forEach { tool -> AutoToolCard(vm, id, track, tool, busy) }
+            AUTO_TOOLS.forEach { tool -> AutoToolCard(vm, id, track, tool, busy, ui.pendingAuto?.takeIf { it.trackId == track.id && it.key == tool.key }?.strength) }
         }
         FxSectionLabel("Strong Auto Tune")
         Column(
@@ -184,16 +184,16 @@ private fun FxChipsPage(vm: OnionViewModel, id: String, track: Track) {
 }
 
 /**
- * One Auto tool as a strength card: a switch for on/off, a Strength slider, and a button that applies the strength.
- * The render tools bake a new take, so the slider only picks the strength and the button applies it. Auto Fade follows the slider.
+ * One Auto tool as a strength card: a switch for on/off and a Strength slider. Letting go of the slider turns the tool on at that
+ * strength (0 turns it off). [pending] is the strength being rendered right now.
  */
 @Composable
-private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: AutoTool, busy: Boolean) {
+private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: AutoTool, busy: Boolean, pending: Int?) {
     val applied = autoStrengthOf(track, tool.key)
-    val on = applied != null
-    var pick by remember(applied, track.id) { mutableFloatStateOf((applied ?: tool.defaultStrength).toFloat()) }
+    val on = applied != null || pending != null
+    val shown = pending ?: applied ?: tool.defaultStrength
+    var pick by remember(shown, track.id) { mutableFloatStateOf(shown.toFloat()) }
     val picked = pick.roundToInt()
-    val changed = on && picked != applied
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(FxCard).border(1.dp, FxCardLine, RoundedCornerShape(20.dp)).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -219,44 +219,15 @@ private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: Aut
         }
         Slider(
             value = pick, onValueChange = { pick = it }, valueRange = 0f..100f,
-            onValueChangeFinished = { if (on && !tool.renders && !busy) vm.applyAuto(id, track.id, tool.key, picked) },
-            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = FxPurple, inactiveTrackColor = Color(0xFF26262A)),
-        )
-        if (tool.renders && (!on || changed)) {
-            Box(
-                Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(99.dp)).background(if (busy) Color(0xFF3A2A3C) else FxPurple)
-                    .clickable(enabled = !busy) { vm.applyAuto(id, track.id, tool.key, picked) },
-                contentAlignment = Alignment.Center,
-            ) { Text(if (on) "Update to $picked%" else "Apply ${tool.name}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-        }
-    }
-}
-
-/**
- * This clip's own volume, same -48 to +9 dB fader as the layer volume above it. Only the selected clip changes; the other clips
- * in its lane keep their level. The clip plays at layer volume times clip volume.
- */
-@Composable
-private fun ClipVolumeSlider(vm: OnionViewModel, id: String, track: Track, alone: Boolean) {
-    var dragging by remember { mutableStateOf(false) }
-    Column {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Clip volume", color = C.Text2, fontSize = 13.sp)
-                Text(if (alone) "Only ${track.name}, not the rest of its lane" else "This clip, on top of the layer volume", color = C.Text3, fontSize = 11.sp)
-            }
-            if (track.clipVolume != 1f) TextButton({ vm.setClipVolume(id, track.id, 1f) }) { Text("Reset", color = C.Text2, fontSize = 12.sp) }
-            Text(VolumeScale.label(track.clipVolume), color = C.Text, fontSize = 13.sp)
-        }
-        Slider(
-            value = VolumeScale.linearToDb(track.clipVolume),
-            onValueChange = { db ->
-                if (!dragging) { dragging = true; vm.beginClipEditHistory(id) }   // one undo step per drag
-                vm.setClipVolumeLive(id, track.id, VolumeScale.dbToLinear(db))
+            onValueChangeFinished = {
+                if (picked != applied) {
+                    vm.applyAuto(id, track.id, tool.key, picked)
+                    // Refused (for example during playback): put the slider back so it shows what is really applied.
+                    if (tool.renders && picked > 0 && vm.ui.value.vocalBusy == null) pick = shown.toFloat()
+                }
             },
-            onValueChangeFinished = { dragging = false },
-            valueRange = VolumeScale.MIN_DB..VolumeScale.MAX_DB,
-            colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.AccentInk, inactiveTrackColor = C.Surface3),
+            enabled = !busy,
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = FxPurple, inactiveTrackColor = Color(0xFF26262A)),
         )
     }
 }

@@ -62,6 +62,13 @@ fun OnionApp(vm: OnionViewModel) {
 
     fun go(route: String) { nav.navigate(route) { launchSingleTop = true } }
 
+    // Back that can't over-pop. A double tap, or a screen that calls back itself ("project not found") while it is
+    // already animating out, used to pop the library too. That left an empty back stack: a plain dark screen.
+    // Only the screen currently on top may go back, and never past the first screen.
+    fun back(from: NavBackStackEntry) {
+        if (nav.currentBackStackEntry?.id == from.id && nav.previousBackStackEntry != null) nav.popBackStack()
+    }
+
     // Remember which project is open in the studio so it can be offered back if Android kills the app (see OnionViewModel.markStudio).
     val backEntry by nav.currentBackStackEntryAsState()
     LaunchedEffect(backEntry) {
@@ -104,29 +111,29 @@ fun OnionApp(vm: OnionViewModel) {
             }
             composable(Routes.Studio, listOf(navArgument("id") { type = NavType.StringType })) { e ->
                 val id = e.argId()
-                StudioScreen(vm, id, onBack = { nav.popBackStack() }, onFx = { go(Routes.fx(id)) }, onReview = { go(Routes.review(id)) },
+                StudioScreen(vm, id, onBack = { back(e) }, onFx = { go(Routes.fx(id)) }, onReview = { go(Routes.review(id)) },
                     onSaved = { go(Routes.saved(id)) })
             }
             composable(Routes.Fx, listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                FxScreen(vm, e.argId(), onBack = { nav.popBackStack() })
+                FxScreen(vm, e.argId(), onBack = { back(e) })
             }
             composable(Routes.Saved, listOf(navArgument("id") { type = NavType.StringType })) { e ->
                 val id = e.argId()
-                SavedSettingsScreen(vm, id, onBack = { nav.popBackStack() }, onOpenStudio = { go(Routes.studio(id)) })
+                SavedSettingsScreen(vm, id, onBack = { back(e) }, onOpenStudio = { go(Routes.studio(id)) })
             }
             composable(Routes.Review, listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                ReviewScreen(vm, e.argId(), onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) },
+                ReviewScreen(vm, e.argId(), onBack = { back(e) }, onPro = { go(Routes.Pro) },
                     onListen = { go(Routes.result(it)) })
             }
             composable(Routes.Result, listOf(navArgument("jobId") { type = NavType.StringType })) { e ->
-                ExportResultScreen(vm, e.argId("jobId"), onBack = { nav.popBackStack() },
-                    onDone = { nav.popBackStack(Routes.Library, false) })
+                ExportResultScreen(vm, e.argId("jobId"), onBack = { back(e) },
+                    onDone = { if (nav.currentBackStackEntry?.id == e.id) nav.popBackStack(Routes.Library, false) })
             }
-            composable(Routes.Pro) { ProScreen(vm, onBack = { nav.popBackStack() }) }
-            composable(Routes.Settings) { SettingsScreen(vm, onBack = { nav.popBackStack() }, onPro = { go(Routes.Pro) }, onHelp = { go(Routes.Help) }, onLegal = { go(Routes.Legal) }) }
-            composable(Routes.Help) { HelpScreen(onBack = { nav.popBackStack() }) }
-            composable(Routes.Beats) { BeatsScreen(vm, onBack = { nav.popBackStack() }) }
-            composable(Routes.Legal) { LegalScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.Pro) { e -> ProScreen(vm, onBack = { back(e) }) }
+            composable(Routes.Settings) { e -> SettingsScreen(vm, onBack = { back(e) }, onPro = { go(Routes.Pro) }, onHelp = { go(Routes.Help) }, onLegal = { go(Routes.Legal) }) }
+            composable(Routes.Help) { e -> HelpScreen(onBack = { back(e) }) }
+            composable(Routes.Beats) { e -> BeatsScreen(vm, onBack = { back(e) }) }
+            composable(Routes.Legal) { e -> LegalScreen(onBack = { back(e) }) }
         }
     }
 
