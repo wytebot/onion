@@ -76,6 +76,21 @@ int main() {
         }
         require(maxStep < .6f, "no click when a monitor effect is switched on or off");
     }
+    // 6. Mic and speaker on different clocks (mic about +1000 ppm): the ring must not click or grow without bound.
+    {
+        Mixer m(R); SpscRing ring(1 << 16); int ph = 0;
+        m.setIdleMonitor(true); m.setMonitor(true);
+        std::vector<float> out(2 * 480); float prev = 0, maxStep = 0; size_t maxFill = 0;
+        for (int b = 0; b < 2000; b++) {
+            feed(ring, (b % 2) ? 481 : 480, .4f, ph);   // 480.5 frames per block on average
+            m.render(out.data(), 480, &ring);
+            if (b < 10) continue;                       // let the fill settle first
+            for (int i = 0; i < 480; i++) { require(std::isfinite(out[2 * i]), "finite"); maxStep = std::max(maxStep, std::fabs(out[2 * i] - prev)); prev = out[2 * i]; }
+            maxFill = std::max(maxFill, ring.available());
+        }
+        require(maxStep < .05f, "drifting clocks: no click in the monitor");
+        require(maxFill < 48000 / 5, "drifting clocks: the mic ring stays bounded (under 200 ms)");
+    }
     std::puts("monitor: ok");
     return 0;
 }

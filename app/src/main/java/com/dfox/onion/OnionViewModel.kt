@@ -175,8 +175,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val deviceCb = object : AudioDeviceCallback() {
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = enforceMonitorRoute()
-        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = enforceMonitorRoute()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { enforceMonitorRoute(); applySonicRoute() }
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { enforceMonitorRoute(); applySonicRoute() }
 
         /** Monitoring must stay on a wired/USB route: unplugging, or Bluetooth taking over, turns it off at once. */
         private fun enforceMonitorRoute() {
@@ -289,6 +289,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             refreshPro()
         } else markPlanKnown()
         audioManager.registerAudioDeviceCallback(deviceCb, Handler(Looper.getMainLooper()))
+        applySonicRoute()
         setMonitorVolume(prefs.getFloat("monitor_volume", 1f))
         if (prefs.contains("latency_ms")) {
             val ms = prefs.getFloat("latency_ms", -1f).takeIf { it >= 0f }
@@ -305,6 +306,24 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             if (CrashGuard.consumeCrashNotice(getApplication())) notify("Onion closed unexpectedly last time. Your projects were saved.")
             onExportJobs(ExportHub.jobs.value)
         }
+    }
+
+    /** 0=Auto, 1=phone speaker, 2=earpiece, 3=headphones, 4=external speaker. */
+    val sonicOutputMode: Int get() = prefs.getInt("sonic_output_mode", 0)
+    fun setSonicOutputMode(mode: Int) { prefs.edit().putInt("sonic_output_mode", mode.coerceIn(0,4)).apply(); applySonicRoute() }
+    private fun applySonicRoute() {
+        val selected = sonicOutputMode
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        val routedId = engine.outputDeviceId()
+        val routed = outputs.firstOrNull { routedId != 0 && it.id == routedId }
+        val device = routed ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        val resolved = if (selected != 0) selected else when {
+            device?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> 2
+            device?.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || device?.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || device?.type == AudioDeviceInfo.TYPE_USB_HEADSET || device?.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || device?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> if (device.productName.toString().contains("speaker", true)) 4 else 3
+            device?.type == AudioDeviceInfo.TYPE_BLE_SPEAKER || device?.type == AudioDeviceInfo.TYPE_USB_DEVICE || device?.type == AudioDeviceInfo.TYPE_AUX_LINE -> 4
+            else -> 1
+        }
+        engine.setSonicProfile(resolved, 0.65f)
     }
 
     fun project(id: String?): Project? = _ui.value.projects.firstOrNull { it.id == id }
