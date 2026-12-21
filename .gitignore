@@ -9,3 +9,5 @@
 *.keystore
 .DS_Store
 .cxx
+# Fixed debug signing key (not for Play uploads)
+!app/debug.keystore
