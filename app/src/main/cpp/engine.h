@@ -42,6 +42,7 @@ public:
     bool running();                      // also parks the output stream once playback has ended
     void setMetronome(bool on, int bpm) { if (mixer_) mixer_->setMetronome(on, bpm); }
     void setMonitor(bool on) { if (mixer_) mixer_->setMonitor(on); monitor_.store(on); }
+    void setMonitorTune(float s, int mask) { if (mixer_) mixer_->setMonitorTune(s, mask); }
     void setMonitorVolume(float v) { if (mixer_) mixer_->setMonitorVolume(v); }
     void setSonicProfile(int profile, float strength) { if (mixer_) mixer_->setSonicProfile(profile, strength); }
     /** Live monitoring with no take running: opens the mic only to feed the headphones (through the monitor effects). Blocking: call off the main thread. */

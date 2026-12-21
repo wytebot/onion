@@ -300,10 +300,13 @@ oboe::Result Engine::openInput() {
         return b.openStream(in_);
     };
     oboe::Result r = open(oboe::InputPreset::Unprocessed, oboe::SharingMode::Exclusive);
+    // VoiceRecognition is Android's least-processed fallback; Generic may add the phone's own gain control or noise suppression.
+    if (r != oboe::Result::OK) r = open(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Exclusive);
     if (r != oboe::Result::OK) r = open(oboe::InputPreset::Generic, oboe::SharingMode::Exclusive);
     if (r != oboe::Result::OK) {
         LOGE("exclusive input refused (%s); retrying shared", oboe::convertToText(r));
-        r = open(oboe::InputPreset::Generic, oboe::SharingMode::Shared);
+        r = open(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Shared);
+        if (r != oboe::Result::OK) r = open(oboe::InputPreset::Generic, oboe::SharingMode::Shared);
     }
     return r;
 }
