@@ -22,8 +22,61 @@ object AudioImporter {
         return Math.round(s).coerceIn(-32768, 32767)
     }
 
+    /**
+     * Converts one decoder output buffer to interleaved 16-bit little-endian stereo/mono. The decoder may output 16-bit, float,
+     * 24-bit packed or 32-bit integer PCM; reading everything as 16-bit turned the others into noise. More than two channels keep
+     * the first two (front left/right). [stat] receives the frame count and the buffer's peak (0..32767).
+     */
+    private fun decodeToPcm16(buf: java.nio.ByteBuffer, encoding: Int, inCh: Int, outCh: Int, rnd: java.util.Random, stat: (Int, Int) -> Unit): ByteArray {
+        buf.order(ByteOrder.nativeOrder())
+        // Fast paths for the common cases, in bulk instead of one sample at a time (this runs for every buffer of a long file).
+        if (encoding == AudioFormat.ENCODING_PCM_16BIT && inCh == outCh) {
+            val sb = buf.asShortBuffer()
+            val n = sb.remaining()
+            val tmp = ShortArray(n); sb.get(tmp)
+            var pk = 0
+            for (v in tmp) { val a = if (v < 0) -v.toInt() else v.toInt(); if (a > pk) pk = a }
+            val arr = ByteArray(n * 2)
+            java.nio.ByteBuffer.wrap(arr).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(tmp)
+            stat(n / outCh, minOf(pk, 32767))
+            return arr
+        }
+        if (encoding == AudioFormat.ENCODING_PCM_FLOAT && inCh == outCh) {
+            val fb = buf.asFloatBuffer()
+            val n = fb.remaining()
+            val tmp = FloatArray(n); fb.get(tmp)
+            val arr = ByteArray(n * 2)
+            val dst = java.nio.ByteBuffer.wrap(arr).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            var pk = 0
+            for (f in tmp) { val v = toPcm16(f, rnd); val a = if (v < 0) -v else v; if (a > pk) pk = a; dst.put(v.toShort()) }
+            stat(n / outCh, minOf(pk, 32767))
+            return arr
+        }
+        val bytesPer = when (encoding) { AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_32BIT -> 4; AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3; AudioFormat.ENCODING_PCM_8BIT -> 1; else -> 2 }
+        val nFrames = buf.remaining() / (bytesPer * inCh)
+        val arr = ByteArray(nFrames * outCh * 2)
+        var p = 0; var pk = 0
+        val base = buf.position()
+        for (fr in 0 until nFrames) for (ch in 0 until inCh) {
+            if (ch >= outCh) continue
+            val at = base + (fr * inCh + ch) * bytesPer
+            val s: Int = when (encoding) {
+                AudioFormat.ENCODING_PCM_FLOAT -> toPcm16(buf.getFloat(at), rnd)
+                AudioFormat.ENCODING_PCM_32BIT -> buf.getInt(at) shr 16
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> ((buf.get(at).toInt() and 0xFF) or ((buf.get(at + 1).toInt() and 0xFF) shl 8) or (buf.get(at + 2).toInt() shl 16)) shr 8
+                AudioFormat.ENCODING_PCM_8BIT -> ((buf.get(at).toInt() and 0xFF) - 128) shl 8
+                else -> buf.getShort(at).toInt()
+            }
+            val v = s.coerceIn(-32768, 32767)
+            if (kotlin.math.abs(v) > pk) pk = kotlin.math.abs(v)
+            arr[p++] = v.toByte(); arr[p++] = (v shr 8).toByte()
+        }
+        stat(nFrames, pk)
+        return arr
+    }
+
     /** Returns the duration in seconds. Blocking: call from a background thread. Throws if the file isn't audio. */
-    fun toWav(ctx: Context, uri: Uri, dest: File): Float {
+    fun toWav(ctx: Context, uri: Uri, dest: File, onProgress: ((Float) -> Unit)? = null): Float {
         // Fixed seed: the same source always imports to the same bytes.
         val rnd = java.util.Random(0x5EEDL)
         val ex = MediaExtractor()
@@ -46,14 +99,17 @@ object AudioImporter {
 
             var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var inCh = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            var isFloat = false
+            var encoding = AudioFormat.ENCODING_PCM_16BIT   // what the decoder really outputs; updated when its output format is announced
+            var peak = 0
             val info = MediaCodec.BufferInfo()
             var inDone = false
             var outDone = false
             var frames = 0L
             var stalls = 0
+            val totalUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
+            var lastReport = 0L
 
-            FileOutputStream(dest).buffered(1 shl 16).use { out ->
+            FileOutputStream(dest).buffered(1 shl 18).use { out ->
                 out.write(ByteArray(44))   // header patched at the end
                 while (!outDone) {
                     if (!inDone) {
@@ -62,7 +118,12 @@ object AudioImporter {
                             val buf = c.getInputBuffer(i) ?: error("Decoder has no input buffer")
                             val n = ex.readSampleData(buf, 0)
                             if (n < 0) { c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
-                            else { c.queueInputBuffer(i, 0, n, ex.sampleTime, 0); ex.advance() }
+                            else {
+                                val t = ex.sampleTime
+                                c.queueInputBuffer(i, 0, n, t, 0); ex.advance()
+                                val now = System.currentTimeMillis()
+                                if (onProgress != null && totalUs > 0 && now - lastReport > 250) { lastReport = now; onProgress((t.toFloat() / totalUs).coerceIn(0f, 1f)) }   // a few updates a second is plenty
+                            }
                         }
                     }
                     val o = c.dequeueOutputBuffer(info, 10_000)
@@ -73,31 +134,7 @@ object AudioImporter {
                             if (info.size > 0) {
                                 buf.position(info.offset); buf.limit(info.offset + info.size)
                                 val outCh = minOf(inCh, 2)
-                                val bytes = ByteArray(0).let { _ ->
-                                    val nFrames: Int
-                                    val arr: ByteArray
-                                    if (isFloat) {
-                                        val fb = buf.order(ByteOrder.nativeOrder()).asFloatBuffer()
-                                        nFrames = fb.remaining() / inCh
-                                        arr = ByteArray(nFrames * outCh * 2)
-                                        var p = 0
-                                        for (fr in 0 until nFrames) for (ch in 0 until inCh) {
-                                            val v = fb.get()
-                                            if (ch < outCh) { val s = toPcm16(v, rnd); arr[p++] = s.toByte(); arr[p++] = (s shr 8).toByte() }
-                                        }
-                                    } else {
-                                        val sb = buf.order(ByteOrder.nativeOrder()).asShortBuffer()
-                                        nFrames = sb.remaining() / inCh
-                                        arr = ByteArray(nFrames * outCh * 2)
-                                        var p = 0
-                                        for (fr in 0 until nFrames) for (ch in 0 until inCh) {
-                                            val s = sb.get().toInt()
-                                            if (ch < outCh) { arr[p++] = s.toByte(); arr[p++] = (s shr 8).toByte() }
-                                        }
-                                    }
-                                    frames += nFrames
-                                    arr
-                                }
+                                val bytes = decodeToPcm16(buf, encoding, inCh, outCh, rnd) { n, pk -> frames += n; if (pk > peak) peak = pk }
                                 out.write(bytes)
                             }
                             c.releaseOutputBuffer(o, false)
@@ -106,9 +143,8 @@ object AudioImporter {
                         o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             val nf = c.outputFormat
                             rate = nf.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                            inCh = nf.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                            isFloat = nf.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                                nf.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+                            inCh = nf.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                            encoding = if (nf.containsKey(MediaFormat.KEY_PCM_ENCODING)) nf.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
                         }
                         else -> if (inDone && ++stalls > 300) error("Decoder stalled")   // ~3 s with nothing coming out
                     }
@@ -124,6 +160,7 @@ object AudioImporter {
                 raf.seek(0); raf.write(h.array())
             }
             require(frames > 0) { "Decoded no audio" }
+            require(peak > 2) { "Decoded only silence" }   // better a clear error than a silent beat on the timeline
             return frames.toFloat() / rate
         } finally {
             runCatching { codec?.stop() }

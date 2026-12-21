@@ -15,7 +15,7 @@ import java.security.MessageDigest
  */
 fun renderKey(p: Project): String {
     val sb = StringBuilder()
-    sb.append("lv=").append(AutoLevel.VERSION).append('|')
+    sb.append("lv=").append(AutoLevel.VERSION).append("|fx=3|")   // fx: bump when effect voicing changes, so old renders are not reused
     sb.append("crop=").append(p.cropStartMs).append(',').append(p.cropEndMs).append('|')
     for (t in p.tracks) {
         val file = t.audioFile?.let { File(it) }

@@ -23,6 +23,7 @@ class SwitchingAudioEngine : AudioEngine {
     private var stateJob: Job? = null
     private var lastProject: Project? = null
     private var monitor = false
+    private var monitorVolume = 1f
     private var monitorFx: Map<String, com.dfox.onion.data.EffectState> = emptyMap()
     private var metronome = false
     private var bpm = 120
@@ -42,6 +43,7 @@ class SwitchingAudioEngine : AudioEngine {
         observe(engine)
         old.release()
         monitor.let(engine::setMonitor)
+        engine.setMonitorVolume(monitorVolume)
         engine.setMonitorEffects(monitorFx)
         engine.setMetronome(metronome, bpm)
         engine.setLatencyMs(latency)
@@ -55,8 +57,9 @@ class SwitchingAudioEngine : AudioEngine {
     override fun pause() = delegate.pause()
     override fun stop() = delegate.stop()
     override fun seek(sec: Float) = delegate.seek(sec)
-    override fun startRecording(outputDir: java.io.File, monitor: Boolean): Boolean = delegate.startRecording(outputDir, monitor)
+    override fun startRecording(outputDir: java.io.File, monitor: Boolean, startSec: Float): Boolean = delegate.startRecording(outputDir, monitor, startSec)
     override fun setMonitor(on: Boolean) { monitor = on; delegate.setMonitor(on) }
+    override fun setMonitorVolume(v: Float) { monitorVolume = v; delegate.setMonitorVolume(v) }
     override fun startMonitor(): Boolean = delegate.startMonitor()
     override fun stopMonitor() = delegate.stopMonitor()
     override fun setMonitorEffects(effects: Map<String, com.dfox.onion.data.EffectState>) { monitorFx = effects; delegate.setMonitorEffects(effects) }

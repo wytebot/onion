@@ -19,7 +19,7 @@ import java.util.zip.ZipOutputStream
 object DfoxArchive {
     private const val MAX_JSON = 8L * 1024 * 1024
     private const val MAX_AUDIO = 400L * 1024 * 1024
-    private val DEFAULT_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 12, "reverb" to 14, "stereo" to 45)
+    private val DEFAULT_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 35, "reverb" to 14, "stereo" to 45)
 
     fun export(p: Project, outDir: File): File {
         val safe = p.name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().ifEmpty { "onion-project" }.take(60)

@@ -46,7 +46,7 @@ class StubAudioEngine : AudioEngine {
     override fun stop() { _state.update { it.copy(playing = false, recording = false, positionSec = 0f, inputLevel = 0f) } }
     override fun seek(sec: Float) { }
 
-    override fun startRecording(outputDir: java.io.File, monitor: Boolean): Boolean = false
+    override fun startRecording(outputDir: java.io.File, monitor: Boolean, startSec: Float): Boolean = false
 
     override fun stopRecording(): RecordedTake = RecordedTake(file = null, durationSec = 0f)
 

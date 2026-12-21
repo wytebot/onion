@@ -51,14 +51,9 @@ val FxDef.native: Boolean get() = true
 
 fun fxDef(key: String): FxDef = EFFECTS.first { it.key == key }
 
-/**
- * Slider response, like a volume fader: a short move already makes a heavy difference.
- * The stored Amount/Mix stays a plain 0..100 value (presets and genre cards are tuned to it); only the slider is bent, so a thumb at 10% means 40%,
- * at 25% means 58%, at 50% means 76%. (That value is then shaped again by OboeAudioEngine.strengthCurve before it reaches the DSP.) Effects whose Amount is a pitch/frequency/rate (ring mods, sweeps, voice characters, wah, high-pass) keep a straight slider.
- */
-private val STRAIGHT_AMOUNT_FX = setOf("pitch", "highpass", "ringRobot", "ringBell", "ringTremor", "sweepLow", "sweepBand", "sweepTide", "voiceHigh", "voiceBaby", "autowah", "autopan")
-private const val SLIDER_CURVE = 0.4f
-fun fxAmountTapered(key: String) = key !in STRAIGHT_AMOUNT_FX
+/** The sliders are straight: the thumb sits where the number says, and the number is what you hear. */
+private const val SLIDER_CURVE = 1f
+fun fxAmountTapered(key: String) = false
 /** Slider thumb position (0..100) -> stored value (0..100). */
 fun sliderToValue(pos: Float, tapered: Boolean = true): Int {
     val p = (pos / 100f).coerceIn(0f, 1f)
@@ -92,15 +87,15 @@ val PHONE_PRO_CARDS = listOf(
     PhoneProCard("Warm Bass", "Soft rounded low end", mapOf("bass" to 90), mapOf("bass" to "Warmth")),
     PhoneProCard("Tight Punch", "Snappy attack and body", mapOf("transient" to 82, "bass" to 72, "saturation" to 48), mapOf("transient" to "Tight decay", "bass" to "Warmth", "saturation" to "Warm tape")),
     PhoneProCard("Soft Punch", "Smooth attack and full body", mapOf("transient" to 68, "bass" to 78, "saturation" to 52), mapOf("transient" to "Soft attack", "bass" to "Warmth", "saturation" to "Warm tape")),
-    PhoneProCard("Subtle Air", "Light room ambience", mapOf("reverb" to 35), mapOf("reverb" to "Small club"), mapOf("reverb" to 12)),
+    PhoneProCard("Subtle Air", "Light room ambience", mapOf("reverb" to 20), mapOf("reverb" to "Stereo width"), mapOf("reverb" to 12)),
     PhoneProCard("Stereo Width", "Wide open space around the voice", mapOf("reverb" to 55), mapOf("reverb" to "Stereo width"), mapOf("reverb" to 28)),
     PhoneProCard("Big Stage", "Large lively hall", mapOf("reverb" to 55), mapOf("reverb" to "Large hall"), mapOf("reverb" to 24)),
     PhoneProCard("Dreamy Wash", "Huge floating ambience", mapOf("reverb" to 80), mapOf("reverb" to "Cathedral"), mapOf("reverb" to 40)),
-    PhoneProCard("Triplet Bounce", "Rolling triplet repeats", mapOf("echo" to 45), mapOf("echo" to "Triplet bounce"), mapOf("echo" to 22)),
-    PhoneProCard("Right to Left", "Wide travelling repeats", mapOf("echo" to 55), mapOf("echo" to "Right to left"), mapOf("echo" to 26)),
-    PhoneProCard("Slinky", "Bouncy springy repeats", mapOf("echo" to 45), mapOf("echo" to "Slinky"), mapOf("echo" to 22)),
-    PhoneProCard("Coin Drop", "Tight dropping repeats", mapOf("echo" to 45), mapOf("echo" to "Coin drop"), mapOf("echo" to 20)),
-    PhoneProCard("Long Tail", "Slow echo fading into the distance", mapOf("echo" to 60), mapOf("echo" to "Dotted quarter"), mapOf("echo" to 28)),
+    PhoneProCard("Triplet Bounce", "Rolling triplet repeats", mapOf("echo" to 90), mapOf("echo" to "Triplet bounce"), mapOf("echo" to 55)),
+    PhoneProCard("Right to Left", "Wide travelling repeats", mapOf("echo" to 90), mapOf("echo" to "Right to left"), mapOf("echo" to 55)),
+    PhoneProCard("Slinky", "Bouncy springy repeats", mapOf("echo" to 45), mapOf("echo" to "Slinky"), mapOf("echo" to 40)),
+    PhoneProCard("Coin Drop", "Tight dropping repeats", mapOf("echo" to 45), mapOf("echo" to "Coin drop"), mapOf("echo" to 38)),
+    PhoneProCard("Long Tail", "Slow echo fading into the distance", mapOf("echo" to 90), mapOf("echo" to "Dotted quarter"), mapOf("echo" to 55)),
     PhoneProCard("Gentle Compression", "Light natural level control", mapOf("compressor" to 30), mapOf("compressor" to "Gentle")),
     PhoneProCard("Rap Punch Compression", "Fast forward vocal compression", mapOf("compressor" to 65), mapOf("compressor" to "Rap punch")),
     PhoneProCard("Bright EQ", "Open airy top end", mapOf("eq" to 50), mapOf("eq" to "Brightness")),

@@ -28,7 +28,8 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
     override val state: StateFlow<EngineState> = _state
 
     /** trackId -> file the native side was last asked to load. Touched on the main thread only. */
-    private val loaded = HashMap<String, String>()
+    private val loaded = java.util.concurrent.ConcurrentHashMap<String, String>()   // also cleared from the loader thread after a failed load
+    private val loadFailures = java.util.concurrent.ConcurrentHashMap<String, Int>()
     /** trackId|effectKey -> last settings sent to the native chain (main thread only). */
     private val fxSent = HashMap<String, FxSig>()
     /** trackId -> the effects map last pushed. Live fader/fade drags copy the track but share this map, so an identity hit skips all 35 effects. */
@@ -66,27 +67,19 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         class FxArgs(val enabled: Boolean, val amount: Float, val mix: Float, val preset: String)
 
         /**
-         * Strength curve of the strength-type effects: a small control value already gives a heavy effect (20 -> 56, 50 -> 78 of the DSP range).
-         * It reaches 100 only at the top of the slider, so every step from about 80 to 100 still changes the sound (the old curve hit 100 at 78).
-         */
-        fun strengthCurve(raw: Int): Float = (100.0 * Math.pow(raw.coerceIn(0, 100) / 100.0, .36)).toFloat()
-
-        /**
-         * [key] says which effect: effects whose Amount is a pitch, frequency or rate (ring mods, sweeps, voice characters, wah, high-pass) keep the
-         * gentler curve, because pushing those would change the pitch or the sweep, not the strength.
-         * This one function feeds both live playback and exports, so recorded voices and live playback get the same heavy effects.
+         * What the controls say is what the DSP gets: Amount 30 is 30 and Mix 14% is 14%. An earlier version bent both upwards
+         * (a 14% reverb mix reached the DSP as 57%). An unset Mix takes the value the FX page shows for it.
+         * This one function feeds the live monitor, playback and exports, so all three sound the same.
          */
         fun fxArgs(st: EffectState?, key: String? = null): FxArgs {
             val enabled = st?.enabled == true
-            // Phone-first voicing: a given control value is more assertive than the web studio.
-            // Keep the stored/UI value untouched; shape only the native DSP parameter to avoid slider feedback jumps.
-            val raw = (st?.amount ?: 50).coerceIn(0, 100)
-            val strength = key == null || com.dfox.onion.data.fxAmountTapered(key)
-            val amount = if (strength) strengthCurve(raw) else (100.0 * Math.pow(raw / 100.0, .71)).toFloat()
-            val rawMix = st?.mix
-            val mix = if (rawMix == null) -1f else (100.0 * Math.pow(rawMix.coerceIn(0, 100) / 100.0, .29)).toFloat()
+            val amount = (st?.amount ?: 50).coerceIn(0, 100).toFloat()
+            val mix = (st?.mix ?: SHOWN_MIX[key])?.coerceIn(0, 100)?.toFloat() ?: -1f
             return FxArgs(enabled, amount, mix, st?.preset ?: "")
         }
+
+        /** Keep in step with DEFAULT_MIX in FxScreen.kt. */
+        private val SHOWN_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 35, "reverb" to 14, "stereo" to 45, "spring" to 25)
 
         private fun bakedFile(src: File, steps: List<Step>): File {
             val tag = Integer.toHexString((steps.joinToString("|") + src.length() + src.lastModified()).hashCode())
@@ -97,6 +90,8 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
          * Steps that bake pitch and voice effects into a derived file. All semitones are merged into one
          * time-preserving shift: the clip keeps its length, so the beat stays in sync, and each extra pass costs quality.
          */
+        private val NAMED_SEMITONES = mapOf("Down 5 semitones" to -5f, "Down 1 octave" to -12f, "Up 5 semitones" to 5f, "Up 1 octave" to 12f)
+
         private fun bakeSteps(project: Project, t: com.dfox.onion.data.Track): List<Step> {
             val steps = ArrayList<Step>()
             var semis = 0f
@@ -104,7 +99,9 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 if (pe.preset == "Natural") steps += Step.Tune(project.musicalKey.replace('♯', '#'), project.scale)
                 else {
                     val d = ((pe.amount - 50) / 50f).coerceIn(-1f, 1f)
-                    semis += sign(d) * d * d * 12f * 0.95f             // pitchSemitones(amount, strength 95) from the web build
+                    // A named preset left at its own amount gives exactly that interval; a moved slider follows the curve.
+                    val named = NAMED_SEMITONES[pe.preset]?.takeIf { pe.amount == com.dfox.onion.data.PRESET_AMOUNT[pe.preset] }
+                    semis += named ?: (sign(d) * d * d * 12f)
                 }
             }
             t.effects["voiceHigh"]?.takeIf { it.enabled }?.let { semis += 5f + 14f * it.amount.coerceIn(0, 100) / 100f }
@@ -206,7 +203,12 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 scope.launch(loader) {
                     val ok = NativeBridge.nSetTrack(h, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)
                     if (ok) { NativeBridge.nSetAutoLevel(h, t.id, AutoLevel.targetDb(t.kind)); NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
-                    if (!ok) Log.e(TAG, "failed to load ${t.name} from $file")
+                    if (!ok) {
+                        Log.e(TAG, "failed to load ${t.name} from $file")
+                        // Forget it so the next update tries again; before, one failed load (output still opening, file still being
+                        // written) left the track silent for the whole session. Three tries, then stop so a bad file is not retried forever.
+                        if ((loadFailures.merge(t.id, 1, Int::plus) ?: 1) < 3) loaded.remove(t.id, file)
+                    }
                 }
             }
             pushEffects(h, t)   // queued after the load/update above, so the native track exists when it runs
@@ -273,6 +275,8 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
 
     override fun setMonitor(on: Boolean) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitor(it, on) } }
 
+    override fun setMonitorVolume(v: Float) { handle.takeIf { it != 0L }?.let { NativeBridge.nSetMonitorVolume(it, v) } }
+
     override fun startMonitor(): Boolean {
         val h = handle.takeIf { it != 0L } ?: return false
         if (!NativeBridge.nStartMonitor(h)) return false
@@ -306,12 +310,12 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         handle.takeIf { it != 0L }?.let { NativeBridge.nSetMetronome(it, on, bpm) }
     }
 
-    override fun startRecording(outputDir: File, monitor: Boolean): Boolean {
+    override fun startRecording(outputDir: File, monitor: Boolean, startSec: Float): Boolean {
         val h = handle.takeIf { it != 0L } ?: return false
         val f = File(outputDir, "take-${System.currentTimeMillis()}.wav")
-        if (!NativeBridge.nStartRecord(h, f.absolutePath, monitor)) { f.delete(); return false }
+        if (!NativeBridge.nStartRecord(h, f.absolutePath, monitor, startSec.coerceAtLeast(0f))) { f.delete(); return false }
         recFile = f
-        _state.update { it.copy(recording = true, monitoring = false, playing = false, positionSec = 0f, inputLost = false) }
+        _state.update { it.copy(recording = true, monitoring = false, playing = false, positionSec = startSec.coerceAtLeast(0f), inputLost = false) }
         startPoller()
         return true
     }

@@ -21,7 +21,7 @@ object NativeBridge {
     external fun nPause(h: Long)
     external fun nStop(h: Long)
     external fun nSeek(h: Long, sec: Float)
-    external fun nStartRecord(h: Long, path: String, monitor: Boolean): Boolean
+    external fun nStartRecord(h: Long, path: String, monitor: Boolean, startSec: Float): Boolean
     /** Seconds recorded, or -1 on failure. Joins the disk-writer thread (a few ms). */
     external fun nStopRecord(h: Long): Float
 
@@ -31,6 +31,7 @@ object NativeBridge {
     external fun nSetMetronome(h: Long, on: Boolean, bpm: Int)
     external fun nSetMonitor(h: Long, on: Boolean)
     /** Opens the microphone only to feed the headphones (no take). Blocking: call off the main thread. */
+    external fun nSetMonitorVolume(h: Long, v: Float)
     external fun nStartMonitor(h: Long): Boolean
     external fun nStopMonitor(h: Long)
     external fun nMonitorActive(h: Long): Boolean
