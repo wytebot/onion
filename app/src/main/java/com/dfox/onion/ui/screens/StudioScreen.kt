@@ -331,7 +331,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
                     add(MenuItemSpec("Time Shift", Icons.Default.SwapHoriz) { vm.beginClipEditHistory(id); shiftTrackId = t.id; clipMenu = null })
                     add(MenuItemSpec("Fade", Icons.Default.TrendingUp) { fadeTool = ClipAnchor(t.id, rect); clipMenu = null })
                     // The FX page for this clip (it also has the clip's own volume, apart from the layer's).
-                    add(MenuItemSpec("FX", Icons.Default.GraphicEq) { vm.selectTrack(t.id); clipMenu = null; onFx() })
+                    if (!isBeat) add(MenuItemSpec("FX", Icons.Default.GraphicEq) { vm.selectTrack(t.id); clipMenu = null; onFx() })   // beats take no effects, so no FX entry
                     if (windowMs(t) >= 1000) add(MenuItemSpec("Split at playhead", Icons.Default.CallSplit) { vm.splitTrack(id, t.id, (vm.engineState.value.positionSec * 1000f).toInt()); clipMenu = null })
                     add(MenuItemSpec("Copy", Icons.Default.ContentCopy) { clipboardId = t.id; vm.ack("Clip copied"); clipMenu = null })
                     add(MenuItemSpec("Paste at playhead", Icons.Default.ContentPaste) {

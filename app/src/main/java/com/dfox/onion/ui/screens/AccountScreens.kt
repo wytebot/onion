@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -135,6 +137,7 @@ fun SettingsScreen(vm: OnionViewModel, onBack: () -> Unit, onPro: () -> Unit, on
     val ui by vm.ui.collectAsStateWithLifecycle()
     var info by remember { mutableStateOf<Pair<String, String>?>(null) }
     var calibInfo by remember { mutableStateOf(false) }
+    var sonicPicker by remember { mutableStateOf(false) }
     var deleteAsk by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -144,6 +147,7 @@ fun SettingsScreen(vm: OnionViewModel, onBack: () -> Unit, onPro: () -> Unit, on
         OnionTopBar("Settings", onBack = onBack)
         Text("Version ${com.dfox.onion.BuildConfig.VERSION_NAME} (${com.dfox.onion.BuildConfig.VERSION_CODE})", Modifier.fillMaxWidth().padding(8.dp), color = C.Text3, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         ListRow(Icons.Default.Headphones, "Audio & latency", { info = "Audio & latency" to "Use wired or USB headphones for live monitoring; Bluetooth adds 150–300 ms, so Onion keeps monitoring off over Bluetooth and shifts takes by an estimate of the delay. Android devices differ in latency. Pick a supported input and close other apps that use the microphone." })
+        ListRow(Icons.Default.VolumeUp, "Adaptive Sonic output · ${listOf("Auto", "Phone speaker", "Earpiece", "Headphones", "External speaker").getOrElse(vm.sonicOutputMode) { "Auto" }}", { sonicPicker = true })
         ListRow(Icons.Default.Vibration, "Haptic feedback: ${if (ui.hapticsOn) "On" else "Off"}", vm::toggleHaptics)
         ListRow(Icons.Default.Timer, when { ui.calibrating -> "Calibrating… keep quiet"; ui.latencyMs != null -> "Calibrate mic timing (${(ui.latencyMs ?: 0f).toInt()} ms)"; else -> "Calibrate mic timing" }, { if (!ui.calibrating) calibInfo = true })
         ListRow(Icons.Default.WorkspacePremium, "Onion Pro", onPro)
@@ -155,6 +159,20 @@ fun SettingsScreen(vm: OnionViewModel, onBack: () -> Unit, onPro: () -> Unit, on
             ListRow(Icons.Default.DeleteForever, "Delete account", { deleteAsk = true })
         }
     }
+    if (sonicPicker) AlertDialog(
+        onDismissRequest = { sonicPicker = false }, containerColor = C.Surface2,
+        title = { Text("Adaptive Sonic output", color = C.Text) },
+        text = { Column {
+            Text("Choose how Onion adapts playback. Auto follows the connected output; choose a profile to override detection.", color = C.Text2)
+            listOf("Auto detect", "Phone speaker", "Earpiece", "Headphones", "External speaker").forEachIndexed { index, label ->
+                Row(Modifier.fillMaxWidth().clickable { vm.setSonicOutputMode(index); sonicPicker = false }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = vm.sonicOutputMode == index, onClick = { vm.setSonicOutputMode(index); sonicPicker = false })
+                    Text(label, color = C.Text)
+                }
+            }
+        } },
+        confirmButton = { TextButton({ sonicPicker = false }) { Text("Close", color = C.Accent) } }
+    )
     if (deleteAsk) AlertDialog(
         onDismissRequest = { deleteAsk = false }, containerColor = C.Surface2,
         title = { Text("Delete your account?", color = C.Text) },
