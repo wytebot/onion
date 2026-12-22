@@ -77,6 +77,8 @@ data class UiState(
     val liveTune: Int = 0,
     /** Live monitor level, linear gain (1.0 = 0 dB gain). */
     val monitorVolume: Float = 1f,
+    /** The FX page's own live volume. It is added (in dB) to [monitorVolume], the Studio one. */
+    val monitorFxVolume: Float = 1f,
     /** Signed-in Google account (milestone 3). Null = signed out. */
     val userEmail: String? = null,
     val proPlan: PlanId? = null,
@@ -303,6 +305,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         } else markPlanKnown()
         audioManager.registerAudioDeviceCallback(deviceCb, Handler(Looper.getMainLooper()))
         applySonicRoute()
+        setMonitorFxVolume(prefs.getFloat("monitor_fx_volume", 1f))
         setMonitorVolume(prefs.getFloat("monitor_volume", 1f))
         if (prefs.contains("latency_ms")) {
             val ms = prefs.getFloat("latency_ms", -1f).takeIf { it >= 0f }
@@ -378,8 +381,15 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val safe = VolumeScale.clamp(v)
         prefs.edit().putFloat("monitor_volume", safe).apply()
         _ui.update { it.copy(monitorVolume = safe) }
-        engine.setMonitorVolume(safe)
+        applyMonitorVolume()
     }
+    fun setMonitorFxVolume(v: Float) {
+        val safe = VolumeScale.clamp(v)
+        prefs.edit().putFloat("monitor_fx_volume", safe).apply()
+        _ui.update { it.copy(monitorFxVolume = safe) }
+        applyMonitorVolume()
+    }
+    private fun applyMonitorVolume() = engine.setMonitorVolume(VolumeScale.effective(_ui.value.monitorVolume, _ui.value.monitorFxVolume))
     private val monitorLock = Mutex()
     /** Makes the microphone match the Monitor switch. While a take runs the take's own input feeds the monitor, so nothing opens here. Serialised, off the main thread. */
     private fun syncMonitor() {
@@ -676,6 +686,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     fun removeClip(pid: String, tid: String) = edit(pid, touch = true) { p -> p.copy(tracks = p.tracks.filterNot { it.id == tid }) }
     fun renameTrack(pid: String, tid: String, name: String) = editTrack(pid, tid) { it.copy(name = name.trim().ifEmpty { it.name }) }
     fun setVolume(pid: String, tid: String, v: Float) = editLane(pid, tid) { it.copy(volume = VolumeScale.clamp(v)) }
+    /** The FX page's volume, kept apart from the Studio fader: the two multiply (their dB add up). */
+    fun setFxVolume(pid: String, tid: String, v: Float) = editLane(pid, tid) { it.copy(clipVolume = VolumeScale.clamp(v)) }
     /** Live mixer slider updates share the snapshot created at the start of the gesture. */
     fun setVolumeLive(pid: String, tid: String, v: Float) {
         val p = project(pid) ?: return
@@ -1172,7 +1184,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                     // The new clip carries the lane's settings (fader, pan, effects) but none of the old clip's edits or render.
                     val clip = target.copy(
                         id = uid(), laneId = lane, audioFile = file, durationSec = take.durationSec, offsetMs = startMs, sourceFile = null, render = null,
-                        autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = target.premiumUses.laneRows(), clipVolume = 1f,
+                        autoFadeStrength = null, trimStartMs = 0, trimEndMs = 0, fadeInMs = 0, fadeOutMs = 0, premiumUses = target.premiumUses.laneRows(), clipVolume = target.clipVolume,
                         createdAt = System.currentTimeMillis(),
                     )
                     placedId = clip.id
@@ -1619,7 +1631,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         val o = dst.absolutePath
         return when (key) {
             // One float pass: de-clip, spectral denoise, plosive/breath repair, phone-mic fix, level rider, loudness, then key-aware tuning.
-            "autoClean" -> NativeBridge.nVocal(i, o, 13, k, sc, .25f * s, .6f * s, .5f * s, (AUTO_CLEAN_TUNE_STRENGTH * s).roundToInt(), AUTO_CLEAN_RETUNE_MS, false)
+            "autoClean" -> NativeBridge.nVocal(i, o, 13, k, sc, .18f * s, .6f * s, .5f * s, (AUTO_CLEAN_TUNE_STRENGTH * s).roundToInt(), AUTO_CLEAN_RETUNE_MS, false)
             // Spectral denoise (STFT Wiener gain, noise profile from the quietest frames).
             "denoise" -> NativeBridge.nVocal(i, o, 6, "", "", s, 0f, 0f, 0, 0, false)
             // The whole take to the project's key and scale.
@@ -1686,7 +1698,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             finish = { tr, dst ->
                 val out = tr.copy(render = TrackRender(base.absolutePath, dst.absolutePath, tune, shift, tuneLabel, shiftLabel, steps))
                 when {
-                    justApplied?.key == "autoClean" -> out.copy(effects = out.effects + autoCleanEffects(justApplied.strength))
+                    justApplied?.key == "autoClean" -> out.copy(effects = withoutAutoCleanEffects(out).effects + autoCleanEffects(justApplied.strength))
                     // Auto Clean was in the old pipeline and is not any more: its effects go off with it.
                     tr.render?.steps?.any { it.key == "autoClean" } == true && steps.none { it.key == "autoClean" } -> withoutAutoCleanEffects(out)
                     else -> out
@@ -1704,7 +1716,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     /** Auto Clean also sets the vocal effect chain; its amounts follow the strength. */
     private fun autoCleanEffects(strength: Int): Map<String, EffectState> {
         val s = strength.coerceIn(0, 100) / 100f
-        val amounts = mapOf("compressor" to 65, "highpass" to 45, "gate" to 15, "deesser" to 12, "saturation" to 35, "limiter" to 60, "eq" to 45, "transient" to 55)
+        // Light colour only: the Auto Clean render and StudioMic already filter and level. Gate, de-esser and limiter are manual.
+        val amounts = mapOf("compressor" to 35, "eq" to 30, "saturation" to 20)
         return amounts.mapValues { (k, a) -> EffectState(true, (a * s).roundToInt().coerceAtLeast(1), autoCleanPresets[k], if (k == "saturation") 24 else 100) }
     }
 
@@ -1917,7 +1930,8 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.accountBusy) return
         _ui.update { it.copy(accountBusy = true) }
         viewModelScope.launch {
-            when (val r = auth.signIn(activity)) {
+            val result = runCatching { auth.signIn(activity) }.getOrElse { AuthRepo.SignIn.Failed("${it.javaClass.simpleName}: ${it.message}") }
+            when (val r = result) {
                 is AuthRepo.SignIn.Ok -> { _ui.update { it.copy(userEmail = r.email, planKnown = false) }; ack("Signed in as ${r.email}"); refreshPro() }
                 AuthRepo.SignIn.Cancelled -> {}
                 is AuthRepo.SignIn.Failed -> _ui.update { it.copy(signInError = r.reason) }

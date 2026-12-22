@@ -12,6 +12,7 @@ object NativeBridge {
     /** Blocking: decodes the WAV into memory. Call off the main thread. */
     external fun nSetTrack(h: Long, id: String, path: String, vol: Float, pan: Float, mute: Boolean, solo: Boolean, offsetMs: Int): Boolean
     /** Measures the loaded track and sets its constant loudness lift toward [targetDb] (gated RMS dBFS). Returns the lift in dB. Call on the loader thread right after nSetTrack. */
+    external fun nSetStudioMic(h: Long, id: String, on: Boolean)
     external fun nSetAutoLevel(h: Long, id: String, targetDb: Float): Float
     external fun nUpdateTrack(h: Long, id: String, vol: Float, pan: Float, mute: Boolean, solo: Boolean, offsetMs: Int)
     external fun nSetAutomation(h: Long, id: String, enabled: Boolean, start: Float, end: Float)
@@ -61,6 +62,7 @@ object NativeBridge {
     external fun nOfflineCreate(rate: Int): Long
     external fun nOfflineSetTempo(h: Long, bpm: Int)
     external fun nOfflineDestroy(h: Long)
+    external fun nOfflineSetStudioMic(h: Long, id: String, on: Boolean)
     external fun nOfflineSetAutoLevel(h: Long, id: String, targetDb: Float): Float
     external fun nOfflineSetTrack(h: Long, id: String, path: String, vol: Float, pan: Float, mute: Boolean, solo: Boolean, offsetMs: Int): Boolean
     external fun nOfflineSetClipEdit(h: Long, id: String, trimStartMs: Int, trimEndMs: Int, fadeInMs: Int, fadeOutMs: Int)

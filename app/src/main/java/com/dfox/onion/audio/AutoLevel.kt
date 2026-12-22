@@ -16,5 +16,5 @@ object AutoLevel {
         TrackKind.Choir -> -19f
     }
     /** Bumped when the level stage changes, so previews rendered by an older build are not reused (see renderKey). */
-    const val VERSION = 1
+    const val VERSION = 2
 }

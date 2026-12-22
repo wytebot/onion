@@ -1,5 +1,7 @@
 package com.dfox.onion.audio
 
+import com.dfox.onion.data.TrackKind
+import com.dfox.onion.data.RAW_VOCALS
 import com.dfox.onion.data.EFFECTS
 import com.dfox.onion.data.Project
 import com.dfox.onion.data.effectiveVolume
@@ -58,6 +60,7 @@ object OfflineRenderer {
                 if (file == null || !NativeBridge.nOfflineSetTrack(s.handle, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)) {
                     s.close(); return null
                 }
+                NativeBridge.nOfflineSetStudioMic(s.handle, t.id, !RAW_VOCALS && t.kind != TrackKind.Beat)
                 NativeBridge.nOfflineSetAutoLevel(s.handle, t.id, AutoLevel.targetDb(t.kind))   // same lift as live playback, so the export sounds like the preview
                 NativeBridge.nOfflineSetClipEdit(s.handle, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs)
                 NativeBridge.nOfflineSetAutomation(s.handle, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume)

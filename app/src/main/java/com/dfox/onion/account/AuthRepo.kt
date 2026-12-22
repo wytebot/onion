@@ -35,14 +35,16 @@ class AuthRepo(private val ctx: Context) {
 
     suspend fun signIn(activity: Activity): SignIn {
         if (!configured) return SignIn.Failed("Google sign-in isn't configured in this build")
+        var picked = ""
         val googleToken = try {
             // The option meant for a sign-in button. It reports setup errors that GetGoogleIdOption hides as "no credential".
             val option = GetSignInWithGoogleOption.Builder(BuildConfig.GOOGLE_WEB_CLIENT_ID).build()
             val res = CredentialManager.create(activity).getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(option).build())
             val cred = res.credential
-            if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) GoogleIdTokenCredential.createFrom(cred.data).idToken
+            if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) GoogleIdTokenCredential.createFrom(cred.data).also { picked = it.id }.idToken
             else return SignIn.Failed("Unexpected sign-in response")
-        } catch (e: GetCredentialCancellationException) { return SignIn.Cancelled }
+        } // A setup fault (wrong SHA-1, consent screen) can also arrive as a "cancellation" after an account is picked, so show it.
+        catch (e: GetCredentialCancellationException) { return SignIn.Failed(diagnose(e)) }
         catch (e: GetCredentialException) { return SignIn.Failed(diagnose(e)) }
         return withContext(Dispatchers.IO) {
             val body = JSONObject().put("postBody", "id_token=$googleToken&providerId=google.com").put("requestUri", "http://localhost")
@@ -50,8 +52,8 @@ class AuthRepo(private val ctx: Context) {
             val r = Http.postJson("https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${BuildConfig.FIREBASE_API_KEY}", body)
             val j = r.json()
             if (!r.ok || j == null) return@withContext SignIn.Failed("Couldn't complete sign-in (${r.code}${j?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}). Check that Google is enabled under Firebase Authentication and the API key matches the project.")
-            store(j.optString("idToken"), j.optString("refreshToken"), j.optString("expiresIn", "3600").toLongOrNull() ?: 3600, j.optString("email"))
-            SignIn.Ok(j.optString("email"))
+            store(j.optString("idToken"), j.optString("refreshToken"), j.optString("expiresIn", "3600").toLongOrNull() ?: 3600, j.optString("email").ifBlank { picked })
+            SignIn.Ok(j.optString("email").ifBlank { picked })
         }
     }
 

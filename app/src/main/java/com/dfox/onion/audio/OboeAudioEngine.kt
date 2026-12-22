@@ -1,5 +1,7 @@
 package com.dfox.onion.audio
 
+import com.dfox.onion.data.TrackKind
+import com.dfox.onion.data.RAW_VOCALS
 import android.util.Log
 import com.dfox.onion.data.EffectState
 import com.dfox.onion.data.Project
@@ -79,8 +81,8 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
             return FxArgs(enabled, amount, mix, st?.preset ?: "")
         }
 
-        /** Front-loaded slider response: a small move is clearly audible (10 -> 40, 25 -> 57, 50 -> 76); 0 and 100 are unchanged. */
-        fun strong(v: Int): Float = (100.0 * Math.pow(v.coerceIn(0, 100) / 100.0, 0.4)).toFloat()
+        /** Front-loaded slider response: a small move is clearly audible (10 -> 22, 25 -> 41, 50 -> 64); 0 and 100 are unchanged. */
+        fun strong(v: Int): Float = (100.0 * Math.pow(v.coerceIn(0, 100) / 100.0, 0.65)).toFloat()
 
         /** Keep in step with DEFAULT_MIX in FxScreen.kt. */
         private val SHOWN_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 35, "reverb" to 14, "stereo" to 45, "spring" to 25)
@@ -206,7 +208,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 fxSent.keys.removeAll { it.startsWith("${t.id}|") }
                 scope.launch(loader) {
                     val ok = NativeBridge.nSetTrack(h, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)
-                    if (ok) { NativeBridge.nSetAutoLevel(h, t.id, AutoLevel.targetDb(t.kind)); NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
+                    if (ok) { NativeBridge.nSetStudioMic(h, t.id, !RAW_VOCALS && t.kind != TrackKind.Beat); NativeBridge.nSetAutoLevel(h, t.id, AutoLevel.targetDb(t.kind)); NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
                     if (!ok) {
                         Log.e(TAG, "failed to load ${t.name} from $file")
                         // Forget it so the next update tries again; before, one failed load (output still opening, file still being
