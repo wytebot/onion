@@ -137,7 +137,7 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
     {
         const auto* tracks = activeTracks_.load(std::memory_order_acquire);
         if (resetFxLater_.exchange(false, std::memory_order_relaxed) && tracks)
-            for (auto& t : *tracks) if (t->fx) t->fx->requestReset();
+            for (auto& t : *tracks) { if (t->fx) t->fx->requestReset(); t->mic.reset(); }
         bool anySolo = false;
         int64_t liveTotal = 0;
         if (tracks) for (auto& t : *tracks) {
@@ -152,11 +152,14 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 if (anySolo && !t->solo.load(std::memory_order_relaxed)) continue;
                 const float fader = std::isfinite(t->volume.load(std::memory_order_relaxed)) ? std::max(0.f, std::min(kTrackGainMaxLinear, t->volume.load(std::memory_order_relaxed))) : 1.f;
                 const float lift = t->autoGain.load(std::memory_order_relaxed);
-                const float vol = fader * (std::isfinite(lift) && lift >= 1.f ? std::min(lift, 6.f) : 1.f);   // auto-level trim sits under the fader; 6x = the +15 dB cap
+                const float vol = fader;
+                const float liftTo = std::isfinite(lift) && lift >= 1.f ? std::min(lift, 6.f) : 1.f;   // auto level, applied before the effects; 6x = the +15 dB cap
                 const float pan = std::isfinite(t->pan.load(std::memory_order_relaxed)) ? std::max(-1.f, std::min(1.f, t->pan.load(std::memory_order_relaxed))) : 0.f;
-                if (!t->gainInitialized) { t->smoothedVolume = vol; t->smoothedPan = pan; t->gainInitialized = true; }
+                if (!t->gainInitialized) { t->smoothedLift = liftTo; t->smoothedVolume = vol; t->smoothedPan = pan; t->gainInitialized = true; }
                 float curVol = t->smoothedVolume, curPan = t->smoothedPan;
                 const float volStep = (vol - curVol) / (float)std::max(1, n);
+                const float liftFrom = t->smoothedLift, liftStep = (liftTo - liftFrom) / (float)std::max(1, n);
+                t->smoothedLift = liftTo;
                 const float panStep = (pan - curPan) / (float)std::max(1, n);
                 // A pan that is not moving (the normal case) needs cos/sin once per block, not once per sample.
                 // A leftover difference below 1e-6 is snapped, so a finished ramp does not keep the trig path alive.
@@ -177,6 +180,8 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 const int64_t trimEnd = t->trimEndFrames.load(std::memory_order_relaxed);
                 const int64_t start = base - t->offsetFrames.load(std::memory_order_relaxed) + trimStart;  // source frame for out[0]
                 const bool useFx = t->fx && t->fx->active();
+                const bool studio = t->studio.load(std::memory_order_relaxed);
+                if (studio && !t->mic.ready()) t->mic.prepare(rate_);
                 const int64_t sourceEnd = std::max<int64_t>(trimStart, t->frames - trimEnd);
                 const int64_t end = sourceEnd + (useFx ? t->fx->tailFrames() : 0);
                 const int64_t i0 = std::max<int64_t>(0, trimStart - start);
@@ -187,8 +192,8 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 const bool automationOn = t->automationOn.load(std::memory_order_relaxed);
                 const float automationStart = t->automationStart.load(std::memory_order_relaxed), automationEnd = t->automationEnd.load(std::memory_order_relaxed);
                 const int16_t* src = t->data;
-                if (useFx) {
-                    // Pre-fader effects: unity-gain stereo block -> chain -> fader/pan. Chunked so scratch_ stays fixed-size.
+                if (useFx || studio) {
+                    // Auto level -> soft clip -> StudioMic (vocals) -> effects -> fader/pan. Chunked so scratch_ stays fixed-size.
                     for (int64_t c0 = i0; c0 < i1; c0 += 4096) {
                         const int32_t cn = (int32_t)std::min<int64_t>(4096, i1 - c0);
                         for (int32_t j = 0; j < cn; j++) {
@@ -197,14 +202,17 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                             if (sf >= trimStart && sf < sourceEnd) {
                                 if (t->channels == 2) { l = src[2 * sf] * k; r = src[2 * sf + 1] * k; } else { l = r = src[sf] * k; }
                             }
-                            scratch_[2 * j] = l; scratch_[2 * j + 1] = r;
+                            const float g = liftFrom + liftStep * (float)(c0 + j + 1);
+                            scratch_[2 * j] = softClip(l * g); scratch_[2 * j + 1] = softClip(r * g);
                         }
-                        t->fx->process(scratch_, cn);
+                        if (studio) t->mic.process(scratch_, cn);
+                        if (useFx) t->fx->process(scratch_, cn);
                         for (int32_t j = 0; j < cn; j++) { float gl, gr; nextGains(gl, gr); const int64_t local = start + c0 + j - trimStart; const float env = clipEnvelope(std::max<int64_t>(0, std::min(local, clipFrames - 1)), clipFrames, fadeIn, fadeOut, automationOn, automationStart, automationEnd); /* hold the last value over the FX tail */ out[2 * (c0 + j)] += scratch_[2 * j] * (gl / k) * env; out[2 * (c0 + j) + 1] += scratch_[2 * j + 1] * (gr / k) * env; }
                     }
                 } else if (t->channels == 2) {
                     for (int64_t i = i0; i < i1; i++) {
                         float gl, gr; nextGains(gl, gr);
+                        const float g = liftFrom + liftStep * (float)(i + 1); gl *= g; gr *= g;
                         const int16_t* s2 = src + 2 * (start + i);
                         const int64_t local = start + i - trimStart; const float env = clipEnvelope(local, clipFrames, fadeIn, fadeOut, automationOn, automationStart, automationEnd);
                         out[2 * i] += s2[0] * gl * env;
@@ -213,6 +221,7 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 } else {
                     for (int64_t i = i0; i < i1; i++) {
                         float gl, gr; nextGains(gl, gr);
+                        const float g = liftFrom + liftStep * (float)(i + 1); gl *= g; gr *= g;
                         const float v = (float)src[start + i];
                         const int64_t local = start + i - trimStart; const float env = clipEnvelope(local, clipFrames, fadeIn, fadeOut, automationOn, automationStart, automationEnd);
                         out[2 * i] += v * gl * env;
@@ -315,10 +324,10 @@ inline float monitorKnee(float x) {
 }
 
 // The mic and the speaker run on separate clocks, so the mic ring slowly gains or loses frames. Reading the ring at a
-// ratio that follows its fill level (linear interpolation) pulls the fill back to a 15 ms target without the hard jumps
+// ratio that follows its fill level (linear interpolation) pulls the fill back to a 5 ms cushion without the hard jumps
 // that used to click. The ratio stays within +-0.2%, far too small to hear as pitch.
 void Mixer::monResample(SpscRing* mon, float* dst, int32_t n) {
-    const double target = (double)rate_ * 0.015;
+    const double target = (double)n + (double)rate_ * 0.005;   // this block plus a 5 ms cushion; less than a block would run dry
     const double buffered = (double)monQn_ + (double)mon->available();
     const double err = std::max(-1.0, std::min(1.0, (buffered - target) / target));
     const double r = 1.0 + 0.002 * err;
@@ -393,7 +402,7 @@ void Mixer::processSonic(float* out, int32_t n) {
 }
 
 void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
-    if (flushMonitor_.exchange(false)) { mon->discard(mon->available()); monFx_->requestReset(); monQn_ = 0; monPrev_ = 0.f; monFrac_ = 0.0; }
+    if (flushMonitor_.exchange(false)) { mon->discard(mon->available()); monFx_->requestReset(); monMic_.reset(); monRider_.reset(); monQn_ = 0; monPrev_ = 0.f; monFrac_ = 0.0; }
     monFx_->setTempo((float)bpm_.load(std::memory_order_relaxed));
     const bool fx = monFx_->active();   // also true while a switched-off effect fades or a tail rings out
     const float from = monGainCur_, to = monGain_.load(std::memory_order_relaxed);
@@ -404,14 +413,13 @@ void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
         const int32_t chunk = std::min<int32_t>(n - done, 2048);
         monResample(mon, monTmp_, chunk);   // always a full chunk: a dry mic gives silence, not a short block
         monTune_->process(monTmp_, chunk);
-        if (!fx) {
-            for (int32_t i = 0; i < chunk; i++) { const float v = monTmp_[i] * (from + step * (float)(done + i + 1)); out[2 * (done + i)] += v; out[2 * (done + i) + 1] += v; }
-        } else {
-            // Mono mic into the stereo chain. Missing frames are silence, so echo and reverb tails keep ringing after the voice stops.
-            for (int32_t i = 0; i < chunk; i++) { const float v = monTmp_[i]; monSt_[2 * i] = v; monSt_[2 * i + 1] = v; }
-            monFx_->process(monSt_, chunk);
-            for (int32_t i = 0; i < 2 * chunk; i++) { const float v = monSt_[i] * (from + step * (float)(done + i / 2 + 1)); out[2 * (size_t)done + i] += std::isfinite(v) ? v : 0.f; }
-        }
+        const bool studio = monStudio_.load(std::memory_order_relaxed);
+        if (studio) monRider_.process(monTmp_, chunk);
+        // Mono mic into the stereo chain. Missing frames are silence, so echo and reverb tails keep ringing after the voice stops.
+        for (int32_t i = 0; i < chunk; i++) { const float v = monTmp_[i]; monSt_[2 * i] = v; monSt_[2 * i + 1] = v; }
+        if (studio) monMic_.process(monSt_, chunk);
+        if (fx) monFx_->process(monSt_, chunk);
+        for (int32_t i = 0; i < 2 * chunk; i++) { const float v = monSt_[i] * (from + step * (float)(done + i / 2 + 1)); out[2 * (size_t)done + i] += std::isfinite(v) ? v : 0.f; }
         done += chunk;
     }
     // Always on: it is transparent below 0.9, and without the output stage it is what stops beat + voice from hard-clipping.

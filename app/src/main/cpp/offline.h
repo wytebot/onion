@@ -18,6 +18,7 @@ public:
     // Same settings the live Engine takes, with the same clamping and unit conversions.
     bool setTrack(const std::string& id, const std::string& path, float vol, float pan, bool mute, bool solo, int offsetMs);
     float setAutoLevel(const std::string& id, float targetDb);
+    void setStudioMic(const std::string& id, bool on) { if (auto t = find(id)) t->studio.store(on); }
     void setClipEdit(const std::string& id, int trimStartMs, int trimEndMs, int fadeInMs, int fadeOutMs);
     void setAutomation(const std::string& id, bool enabled, float start, float end);
     void setFx(const std::string& trackId, const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset);

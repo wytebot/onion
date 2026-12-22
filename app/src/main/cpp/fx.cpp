@@ -10,7 +10,7 @@ namespace onion {
 namespace {
 constexpr float PI = 3.14159265358979f;
 constexpr int CH = 32;           // control grid in frames: while a setting is moving, derived values are refreshed every CH frames of the running sample clock
-constexpr float REV_K = 4.0f;   // freeverb->web-IR level match, calibrated by the host test
+constexpr float REV_K = 2.0f;   // freeverb->web-IR level match, calibrated by the host test
 inline float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
 inline float dbToLin(float db) { return std::pow(10.f, db / 20.f); }
 inline float linToDb(float x) { return 20.f * std::log10(std::max(x, 1e-9f)); }
@@ -316,7 +316,7 @@ struct FxChain::Impl {
             else if (p == "Low and high boost") sp = {{T::LowShelf, 150, .7f, 3.5f}, {T::Peak, 320, 1.05f, -3.5f}, {T::Peak, 3800, .82f, 4}, {T::HighShelf, 10000, .7f, 4.5f}};
             else if (p == "Behind you") { sp = {hpBand(140), {T::LowShelf, 220, .7f, 2}, {T::Peak, 2800, .8f, -7}, {T::Peak, 5200, .8f, -6}, {T::HighShelf, 4200, .7f, -11}}; k = clampf(a / 60.f, .3f, 1.6f); }
             else if (p == "Deep & clear") sp = {hpBand(70), {T::LowShelf, 110, .7f, 6}, {T::Peak, 260, 1, -3.5f}, {T::Peak, 3000, .9f, 4.5f}, {T::HighShelf, 10000, .7f, 4}};
-            else sp = {{T::Peak, 280, 1, -3}, {T::Peak, 3200, .9f, 3.5f}, {T::HighShelf, 10500, .7f, 3}};   // Vocal clarity (default)
+            else { sp = {{T::Peak, 150, .85f, 1.2f}, {T::Peak, 360, 1.f, -2.5f}, {T::Peak, 4800, .9f, 2.5f}, {T::HighShelf, 11000, .7f, 2.5f}}; k = clampf(a / 55.f, .2f, 3.f); }   // Vocal clarity (default)
             for (auto& b : sp) { if (b.t != T::HP) b.g = clampf(b.g * k, -12, 12); bands.push_back(b); }
         }
         eq.resize(bands.size());
@@ -340,11 +340,13 @@ struct FxChain::Impl {
     }
     void cfgDeess(const Spec& s) {
         const Name& p = s.preset; const float a = clampf(s.amount, 0, 100);
-        const float fc = p == "Air control" ? 9000.f : p == "Strong S control" ? 5800.f : 6800.f, q = p == "Air control" ? 1.f : p == "Strong S control" ? 1.1f : 1.4f;
+        const float fc = p == "Air control" ? 9000.f : p == "Strong S control" ? 5800.f : 7200.f, q = p == "Air control" ? 1.f : p == "Strong S control" ? 1.1f : 1.4f;
         ds_band.resize(1); ds_band.s[0].set(T::BP, (float)fs, fc, q);
         // The detector listens to a narrow band whose level sits well below the full signal, so the threshold has to be low for anything to trigger.
         // Amount moves it from -18 dB (gentle, already audible) to -38 dB (strong), with the ratio rising 3 -> 10.
-        ds_comp.cfg((float)fs, -18 - a * .2f - (p == "Strong S control" ? 1.f : 0.f), 3 + a * .07f, 6, .001f, .06f, 0);
+        const bool soft = !(p == "Air control") && !(p == "Strong S control");   // Soft S control, the default
+        if (soft) ds_comp.cfg((float)fs, -12 - a * .16f, 2.2f + a * .04f, 6, .001f, .06f, 0);
+        else ds_comp.cfg((float)fs, -18 - a * .2f - (p == "Strong S control" ? 1.f : 0.f), 3 + a * .07f, 6, .001f, .06f, 0);
     }
     struct CS { float thr, ratio, knee, att, rel, mk; };
     void cfgComp(const Spec& s) {
@@ -378,7 +380,7 @@ struct FxChain::Impl {
         const Name& p = s.preset;
         // Each room has its own colour, not just its own length. Large hall: lively and fairly bright. Cathedral: very long, late and dark.
         // Long and narrow: a band-limited, almost mono tail (see the width in processChunk). Stereo width: short, bright and spread wide.
-        float lp = 8500.f, hp = 330.f;
+        float lp = 8500.f, hp = 460.f;
         if (p == "Small club") sp = {.95f, .025f, .55f};
         else if (p == "Large hall") { sp = {3.6f, .035f, .45f}; lp = 7500.f; hp = 260.f; }
         else if (p == "Cathedral") { sp = {5.2f, .085f, .75f}; lp = 4500.f; hp = 200.f; }

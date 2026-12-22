@@ -299,14 +299,16 @@ oboe::Result Engine::openInput() {
             ->setErrorCallback(inCb_);
         return b.openStream(in_);
     };
-    oboe::Result r = open(oboe::InputPreset::Unprocessed, oboe::SharingMode::Exclusive);
-    // VoiceRecognition is Android's least-processed fallback; Generic may add the phone's own gain control or noise suppression.
-    if (r != oboe::Result::OK) r = open(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Exclusive);
-    if (r != oboe::Result::OK) r = open(oboe::InputPreset::Generic, oboe::SharingMode::Exclusive);
-    if (r != oboe::Result::OK) {
-        LOGE("exclusive input refused (%s); retrying shared", oboe::convertToText(r));
-        r = open(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Shared);
-        if (r != oboe::Result::OK) r = open(oboe::InputPreset::Generic, oboe::SharingMode::Shared);
+    // VoicePerformance is the low-latency singing path; the rest are fallbacks, least processed first.
+    const oboe::InputPreset presets[] = {oboe::InputPreset::VoicePerformance, oboe::InputPreset::Unprocessed,
+                                         oboe::InputPreset::VoiceRecognition, oboe::InputPreset::Generic};
+    oboe::Result r = oboe::Result::ErrorInternal;
+    for (auto sharing : {oboe::SharingMode::Exclusive, oboe::SharingMode::Shared}) {
+        for (auto preset : presets) {
+            r = open(preset, sharing);
+            if (r == oboe::Result::OK) return r;
+        }
+        LOGE("input refused (%s)", oboe::convertToText(r));
     }
     return r;
 }
