@@ -252,7 +252,7 @@ struct FxChain::Impl {
     float revEnvL = 0, revEnvR = 0;      // input level followers for the reverb image
     // modulation / misc state
     Delay flA, lfA, lfB, tapeA, tapeB;
-    Biquad swF[3], awF, exHp, trFast, trSlow, vhHp, vhShelf, vbHp, vbPk, vbHs, vdLp, vdPk, vdHs, vdPre2;
+    Biquad swF[3], awF, exHp, trFast, trSlow, trBody, vhHp, vhShelf, vbHp, vbPk, vbHs, vdLp, vdPk, vdHs, vdPre2;
     Biquad tapeHp, tapeLp, hissHp, hissLp, bcLp1, bcLp2, vinHp, vinLp, ringLp;
     Comp vdComp, parComp;
     Biquad vdBody, vdPres, vdAir;
@@ -470,7 +470,7 @@ struct FxChain::Impl {
             case K_voiceBaby: vbHp.reset(); vbPk.reset(); vbHs.reset(); break;
             case K_voiceBehind: rvDist.clear(); vdLp.reset(); vdPk.reset(); vdHs.reset(); break;
             case K_exciter: exHp.reset(); break;
-            case K_transient: trFast.reset(); trSlow.reset(); break;
+            case K_transient: trFast.reset(); trSlow.reset(); trBody.reset(); break;
             case K_autowah: awF.reset(); awEnv = 0; break;
             case K_spring: rvSpring.clear(); break;
             case K_parallel: parComp.clear(); break;
@@ -557,7 +557,7 @@ struct FxChain::Impl {
         chA.clear(); chB.clear(); echoL.clear(); echoR.clear(); flA.clear(); lfA.clear(); lfB.clear(); tapeA.clear(); tapeB.clear();
         rvMain.clear(); rvSpring.clear(); rvDist.clear();
         for (auto& b : swF) b.clear();
-        awF.clear(); exHp.clear(); trFast.clear(); trSlow.clear(); tapeHp.clear(); tapeLp.clear(); hissHp.clear(); hissLp.clear(); vinHp.clear(); vinLp.clear();
+        awF.clear(); exHp.clear(); trFast.clear(); trSlow.clear(); trBody.clear(); tapeHp.clear(); tapeLp.clear(); hissHp.clear(); hissLp.clear(); vinHp.clear(); vinLp.clear();
         vdComp.clear(); parComp.clear(); vdBody.clear(); vdPres.clear(); vdAir.clear(); vhHp.clear(); vhShelf.clear(); vbHp.clear(); vbPk.clear(); vbHs.clear(); bcLp1.clear(); bcLp2.clear();
         for (auto& p : phAp) p[0].clear();
         for (float& v : ph) { v = 0; }
@@ -687,12 +687,16 @@ void FxChain::processChunk(float* io, int32_t n) {
     }
     if (Spec* s = on(K_transient)) { Impl::Fade fd(d, K_transient, io, n);
         const Name& p = s->preset; const float a = clampf(s->amount / 100.f, 0, 1);
-        const float wA = (p == "Tight decay" ? .5f : p == "Soft attack" ? -.9f : 1.1f) * a, wD = (p == "Tight decay" ? -1.8f : p == "Soft attack" ? .15f : 0.f) * a;
-        if (d.ctr == 0) { d.trFast.set(T::LP, F, 65, .707f); d.trSlow.set(T::LP, F, 6, .707f); }
+        const float wA = (p == "Tight decay" ? 1.1f : p == "Soft attack" ? -.9f : 2.2f) * a, wD = (p == "Tight decay" ? -1.8f : p == "Soft attack" ? .15f : 0.f) * a;
+        if (d.ctr == 0) { d.trFast.set(T::LP, F, 65, .707f); d.trSlow.set(T::LP, F, 6, .707f); d.trBody.set(T::Peak, F, 170, .6f, 5.f * a); }   // body: up to +5 dB of chest
         for (int32_t i = 0; i < n; i++) {
             const float r = .5f * (std::fabs(io[2 * i]) + std::fabs(io[2 * i + 1])), fa = d.trFast.run(r, 0), sl = d.trSlow.run(r, 0);
             const float atk = clampf((fa - sl) / (std::fabs(fa) + 1e-3f), 0, 1), dec = clampf((sl - fa) / (std::fabs(sl) + 1e-3f), 0, 1);
-            const float g = clampf(1 + wA * atk + wD * dec, .35f, 1.9f); io[2 * i] *= g; io[2 * i + 1] *= g;
+            const float g = clampf(1 + wA * atk + wD * dec, .35f, 2.6f);
+            for (int c = 0; c < 2; c++) {
+                const float y = d.trBody.run(io[2 * i + c], c) * g, m = std::fabs(y);
+                io[2 * i + c] = m <= .8f ? y : std::copysign(.8f + .18f * std::tanh((m - .8f) / .18f), y);   // the bigger hits stay under full scale
+            }
         }
     }
     if (Spec* s = on(K_autowah)) { Impl::Fade fd(d, K_autowah, io, n);

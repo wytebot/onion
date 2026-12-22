@@ -76,7 +76,7 @@ private:
     float fs_ = 0, att_ = 0, rel_ = 0, reduction_ = 0;
 };
 
-// Live-monitor preamp: rides speech and singing towards -14 dBFS (0..+15 dB) and returns to unity on room noise.
+// Live-monitor preamp: rides speech and singing towards -14 dBFS (0..+9 dB) and turns faint sound down by up to 6 dB.
 class VocalRider {
 public:
     void prepare(int rate) {
@@ -93,15 +93,15 @@ public:
             env_ = e * env_ + (1.f - e) * p;
             if (env_ < 1e-12f) env_ = 0.f;
             const float db = .5f * fast::linToDb(env_);
-            if (db > -48.f) {
-                const float want = std::max(0.f, std::min(15.f, -14.f - db));
+            if (db > -40.f) {
+                const float want = std::max(0.f, std::min(9.f, -14.f - db));
                 const float k = want < gainDb_ ? down_ : up_;
                 gainDb_ = k * gainDb_ + (1.f - k) * want;
             }
-            const float open = std::max(0.f, std::min(1.f, (db + 52.f) / 10.f));
+            const float open = std::max(0.f, std::min(1.f, (db + 44.f) / 8.f));
             const float a = open > act_ ? actA_ : actR_;
             act_ = a * act_ + (1.f - a) * open;
-            mono[i] = softClip(x * fast::dbToLin(gainDb_ * act_));
+            mono[i] = softClip(x * fast::dbToLin(gainDb_ * act_ - 6.f * (1.f - act_)));   // faint sound (leaked beat, room) is turned down
         }
     }
 private:
