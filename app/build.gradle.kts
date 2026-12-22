@@ -1,3 +1,4 @@
+import java.util.Base64
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -68,7 +69,7 @@ android {
             // Kept as text: a binary keystore gets damaged when uploaded through a phone or web editor.
             storeFile = layout.buildDirectory.file("debug.keystore").get().asFile.apply {
                 parentFile.mkdirs()
-                writeBytes(java.util.Base64.getMimeDecoder().decode(file("debug.keystore.b64").readText()))
+                writeBytes(Base64.getMimeDecoder().decode(file("debug.keystore.b64").readText()))
             }
             storePassword = "android"
             keyAlias = "androiddebugkey"
