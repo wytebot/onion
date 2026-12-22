@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import com.dfox.onion.audio.PreviewPlayer
 import com.dfox.onion.audio.RenderedPreview
 import com.dfox.onion.audio.renderKey
+import com.dfox.onion.audio.KeyBlend
 import com.dfox.onion.audio.mixMime
 import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
@@ -75,6 +76,7 @@ data class UiState(
     val monitorOn: Boolean = false,
     /** Auto Tune 0..100 for the live monitor and the next take. */
     val liveTune: Int = 0,
+    val keyBlend: Boolean = true,
     /** Live monitor level, linear gain (1.0 = 0 dB gain). */
     val monitorVolume: Float = 1f,
     /** The FX page's own live volume. It is added (in dB) to [monitorVolume], the Studio one. */
@@ -286,10 +288,28 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _ui.map { s ->
                 val p = openId?.let { id -> s.projects.firstOrNull { it.id == id } }
-                Triple(s.liveTune, p?.musicalKey.orEmpty(), p?.scale.orEmpty())
-            }.distinctUntilChanged().collect { (tune, key, scale) ->
-                engine.setMonitorTune(if (tune > 0) OboeAudioEngine.strong(tune) / 100f else 0f, scaleMask(key, scale))
+                listOf(s.liveTune, p?.musicalKey.orEmpty(), p?.scale.orEmpty(), s.keyBlend)
+            }.distinctUntilChanged().collect { (tune, key, scale, blend) ->
+                val t = tune as Int
+                engine.setMonitorTune(if (t > 0) OboeAudioEngine.strong(t) / 100f else if (blend as Boolean) KeyBlend.STRENGTH else 0f, scaleMask(key as String, scale as String))
             }
+        }
+        KeyBlend.enabled = prefs.getBoolean("key_blend", true)
+        _ui.update { it.copy(keyBlend = KeyBlend.enabled) }
+        // A new beat in the open project sets the project key, once, so the blend follows the music.
+        viewModelScope.launch {
+            _ui.map { s -> openId?.let { id -> s.projects.firstOrNull { it.id == id } }?.let { p -> p.id to p.tracks.firstOrNull { it.kind == TrackKind.Beat }?.playbackFile } }
+                .distinctUntilChanged().collect { pair ->
+                    val pid = pair?.first ?: return@collect
+                    val beat = pair.second ?: return@collect
+                    if (prefs.getString("key_for_$pid", null) == beat) return@collect
+                    val found = withContext(Dispatchers.IO) { runCatching { NativeBridge.nDetectKey(beat) }.getOrDefault(-1) }
+                    prefs.edit().putString("key_for_$pid", beat).apply()
+                    if (found < 0) { notify("Couldn't tell the beat's key. Set it in Studio Settings"); return@collect }
+                    val key = KeyBlend.NOTES[found % 12]; val scale = if (found >= 12) "Minor" else "Major"
+                    edit(pid) { it.copy(musicalKey = key, scale = scale) }
+                    notify("Key set to $key $scale from the beat")
+                }
         }
         ExportHub.init(app)
         CrashGuard.install(app) { _ui.value.projects }
@@ -415,18 +435,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         why?.let { notify(it) }
     }
 
-    private fun scaleMask(key: String, scale: String): Int {
-        val names = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
-        val tonic = names.indexOf(key.replace('♯', '#')).coerceAtLeast(0)
-        val steps = when (scale) {
-            "Minor" -> intArrayOf(0, 2, 3, 5, 7, 8, 10)
-            "Harmonic Minor" -> intArrayOf(0, 2, 3, 5, 7, 8, 11)
-            "Pentatonic Major" -> intArrayOf(0, 2, 4, 7, 9)
-            "Pentatonic Minor" -> intArrayOf(0, 3, 5, 7, 10)
-            else -> intArrayOf(0, 2, 4, 5, 7, 9, 11)
-        }
-        return steps.fold(0) { m, st -> m or (1 shl ((tonic + st) % 12)) }
-    }
+    private fun scaleMask(key: String, scale: String): Int = KeyBlend.mask(key, scale)
 
     /** The layer whose effects the live monitor plays and the next take keeps: the armed layer, else the selected vocal, else the first vocal. */
     private fun liveFxTrack(p: Project?, s: UiState): Track? {
@@ -571,7 +580,17 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setFinished(id: String, v: Boolean) = edit(id) { it.copy(finished = v) }
     fun setBpm(id: String, bpm: Int) = edit(id) { it.copy(bpm = bpm.coerceIn(40, 240)) }
-    fun setKey(id: String, key: String, scale: String) = edit(id) { it.copy(musicalKey = key, scale = scale) }
+    fun setKey(id: String, key: String, scale: String) {
+        // A key chosen by hand is kept until the beat changes.
+        project(id)?.tracks?.firstOrNull { it.kind == TrackKind.Beat }?.playbackFile?.let { prefs.edit().putString("key_for_$id", it).apply() }
+        edit(id) { it.copy(musicalKey = key, scale = scale) }
+    }
+    fun setKeyBlend(on: Boolean) {
+        KeyBlend.enabled = on
+        prefs.edit().putBoolean("key_blend", on).apply()
+        _ui.update { it.copy(keyBlend = on) }
+        openId?.let { project(it) }?.let { engine.update(it) }
+    }
     fun setLyrics(id: String, text: String) = edit(id) { it.copy(lyrics = text) }
     fun openProject(id: String) { openId = id; refreshHistoryState(id); project(id)?.let { engine.load(it) }; collectOrphanAudio(id); _ui.update { it.copy(selectedTrackId = it.selectedTrackId.takeIf { sel -> project(id)?.tracks?.any { t -> t.id == sel } == true }) } }
 
@@ -719,7 +738,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     /** Live Time Shift: the clip follows the slider. The undo step is taken when the sheet opens (see beginClipEditHistory). */
     fun setClipOffsetLive(pid: String, tid: String, ms: Int) {
         val p = project(pid) ?: return
-        commit(p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(offsetMs = ms.coerceIn(0, 600_000)) else it }), touch = false, recordHistory = false)
+        commit(p.copy(tracks = p.tracks.map { if (it.id == tid) it.copy(offsetMs = ms.coerceIn(-2000, 600_000)) else it }), touch = false, recordHistory = false)
     }
     /** Timeline crop: trim in/out and the matching start position change together, so the audio stays where it was. One undo step. */
     fun cropClip(pid: String, tid: String, trimStartMs: Int, trimEndMs: Int, offsetMs: Int) = editTrack(pid, tid) { t ->

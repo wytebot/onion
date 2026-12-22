@@ -191,6 +191,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
             exec.execute { NativeBridge.nRemoveTrack(h, gone) }   // same thread as loads, so order is kept
         }
         lastProject = project
+        NativeBridge.nSetKeyBlend(h, KeyBlend.strength, KeyBlend.mask(project.musicalKey, project.scale))
         for (t in project.tracks) {
             val source = t.playbackFile ?: continue
             val file = resolveAudio(project, t, source)
@@ -208,7 +209,7 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
                 fxSent.keys.removeAll { it.startsWith("${t.id}|") }
                 scope.launch(loader) {
                     val ok = NativeBridge.nSetTrack(h, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)
-                    if (ok) { NativeBridge.nSetStudioMic(h, t.id, !RAW_VOCALS && t.kind != TrackKind.Beat); NativeBridge.nSetAutoLevel(h, t.id, AutoLevel.targetDb(t.kind)); NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
+                    if (ok) { NativeBridge.nSetBalance(h, t.id, !RAW_VOCALS && t.kind == TrackKind.Vocal); NativeBridge.nSetStudioMic(h, t.id, !RAW_VOCALS && t.kind != TrackKind.Beat); NativeBridge.nSetAutoLevel(h, t.id, AutoLevel.targetDb(t.kind)); NativeBridge.nSetClipEdit(h, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs); NativeBridge.nSetAutomation(h, t.id, t.automationEnabled, t.automationStartVolume, t.automationEndVolume) }
                     if (!ok) {
                         Log.e(TAG, "failed to load ${t.name} from $file")
                         // Forget it so the next update tries again; before, one failed load (output still opening, file still being
