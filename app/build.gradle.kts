@@ -65,7 +65,11 @@ android {
         // Fixed debug key. CI runners otherwise create a new random one on every run, so the SHA-1
         // never matches Firebase and Google sign-in reports "No Google account was offered".
         getByName("debug") {
-            storeFile = file("debug.keystore")
+            // Kept as text: a binary keystore gets damaged when uploaded through a phone or web editor.
+            storeFile = layout.buildDirectory.file("debug.keystore").get().asFile.apply {
+                parentFile.mkdirs()
+                writeBytes(java.util.Base64.getMimeDecoder().decode(file("debug.keystore.b64").readText()))
+            }
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
