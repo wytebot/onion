@@ -459,7 +459,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
     if (settingsOpen) StudioSettingsSheet(
         project = p, metronomeOn = ui.metronomeOn, latencyMs = ui.latencyMs, calibrating = ui.calibrating,
         gridOn = gridOn, snapOn = snapOn,
-        onBpm = { vm.setBpm(id, it) }, onKey = { k, s -> vm.setKey(id, k, s) },
+        onBpm = { vm.setBpm(id, it) }, onKey = { k, s -> vm.setKey(id, k, s) }, keyBlend = ui.keyBlend, onKeyBlend = { vm.setKeyBlend(it) },
         onGrid = { gridOn = it; prefs.edit().putBoolean("studio_grid", it).apply() },
         onSnap = { snapOn = it; prefs.edit().putBoolean("studio_snap", it).apply() },
         onMetronome = { vm.toggleMetronome() }, onCalibrate = { calibrate() }, onResetCalibration = { vm.resetCalibration() },

@@ -287,7 +287,7 @@ fun MixerCard(
 fun TimeShiftSheet(track: Track, onChange: (Int) -> Unit, onDone: () -> Unit) {
     val base = remember(track.id) { track.offsetMs }                    // where the clip started when the sheet opened
     var delta by remember(track.id) { mutableStateOf(0) }
-    fun set(d: Int) { val dd = d.coerceAtLeast(-base.coerceAtLeast(0)); delta = dd; onChange(base + dd) }   // can't pull the clip before time 0
+    fun set(d: Int) { val dd = d.coerceAtLeast(minOf(0, -2000 - base)); delta = dd; onChange(base + dd) }   // before time 0 the clip's start is skipped, up to 2 s
     ModalBottomSheet(onDismissRequest = onDone, containerColor = C.Surface2) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("TIME SHIFT", color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -307,7 +307,7 @@ fun TimeShiftSheet(track: Track, onChange: (Int) -> Unit, onDone: () -> Unit) {
                 TextButton({ set(0) }) { Text("Reset", color = C.Text2) }
             }
             Text(
-                "Clip starts at %.2fs%s".format(base / 1000f, if (delta != 0) " → %.2fs".format((base + delta) / 1000f) else ""),
+                "Clip starts at %.2fs%s%s".format(base / 1000f, if (delta != 0) " → %.2fs".format((base + delta) / 1000f) else "", if (base + delta < 0) " (first ${-(base + delta)} ms not played)" else ""),
                 color = C.Text3, fontSize = 12.sp,
             )
             androidx.compose.material3.Button(
@@ -436,7 +436,7 @@ fun SwitchRow(title: String, sub: String, on: Boolean, onToggle: () -> Unit) {
 @Composable
 fun StudioSettingsSheet(
     project: Project, metronomeOn: Boolean, latencyMs: Float?, calibrating: Boolean,
-    gridOn: Boolean, snapOn: Boolean,
+    gridOn: Boolean, snapOn: Boolean, keyBlend: Boolean, onKeyBlend: (Boolean) -> Unit,
     onBpm: (Int) -> Unit, onKey: (String, String) -> Unit, onGrid: (Boolean) -> Unit, onSnap: (Boolean) -> Unit,
     onMetronome: () -> Unit, onCalibrate: () -> Unit, onResetCalibration: () -> Unit,
     onSaved: () -> Unit, onResetAll: () -> Unit, onDismiss: () -> Unit,
@@ -486,6 +486,7 @@ fun StudioSettingsSheet(
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SCALES.forEach { s -> FilterChip(project.scale == s, { onKey(project.musicalKey, s) }, { Text(s) }) }
             }
+            SwitchRow("Key blend", "Gently tunes vocals to this key. Turn off for rap or speech", keyBlend) { onKeyBlend(!keyBlend) }
 
             Group("Timeline")
             SwitchRow("Display Grid", "", gridOn) { onGrid(!gridOn) }
