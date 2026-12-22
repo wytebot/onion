@@ -21,6 +21,7 @@ int main() {
     // 1. Idle monitor, no effects: the voice is heard with the transport stopped, mono to both channels.
     {
         Mixer m(R); SpscRing ring(1 << 16); int ph = 0;
+        m.setMonitorStudio(false);   // routing alone; conditioning is covered in studiomic_test.cpp
         m.setIdleMonitor(true); m.setMonitor(true);
         std::vector<float> out(2 * 480), all;
         for (int b = 0; b < 40; b++) { feed(ring, 480, .5f, ph); m.render(out.data(), 480, &ring); if (b >= 4) all.insert(all.end(), out.begin(), out.end()); }
@@ -84,7 +85,7 @@ int main() {
         for (int b = 0; b < 2000; b++) {
             feed(ring, (b % 2) ? 481 : 480, .4f, ph);   // 480.5 frames per block on average
             m.render(out.data(), 480, &ring);
-            if (b < 10) continue;                       // let the fill settle first
+            if (b < 10) { prev = out[2 * 479]; continue; }   // let the fill settle first, and start from the real last sample
             for (int i = 0; i < 480; i++) { require(std::isfinite(out[2 * i]), "finite"); maxStep = std::max(maxStep, std::fabs(out[2 * i] - prev)); prev = out[2 * i]; }
             maxFill = std::max(maxFill, ring.available());
         }

@@ -63,3 +63,6 @@ echo "== effect controls: every chip and Pro card does something, none sounds li
 g++ -O2 -std=c++17 -Wall -pthread -I.. loudness_test.cpp ../mixer.cpp ../wav.cpp ../fx.cpp -o "$OUT/loudness"
 echo "== loudness: vocals and beats are lifted to a strong level (never cut), peaks stay under full scale, fader works on top"
 "$OUT/loudness"
+g++ -O2 -std=c++17 -Wall -I.. studiomic_test.cpp -o "$OUT/studiomic"
+echo "== StudioMic: boxiness, body, air, transients, ceiling, block size, monitor rider"
+"$OUT/studiomic"

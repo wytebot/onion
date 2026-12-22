@@ -30,6 +30,9 @@ int main() {
     double dryEnergy = 0; for (float v : in) dryEnergy += (double)v * v;
     for (auto& e : es) {
         double r[5], outRms[5];
+        // The de-esser only reacts to real sibilance, so give it a loud S-band tone to work on.
+        const bool ess = std::string(e.k) == "deesser"; const auto plain = in;
+        if (ess) for (int i = 0; i < N; i++) { const float q = (float)(.3 * std::sin(2 * M_PI * 7200.0 * i / R)); in[2 * i] += q; in[2 * i + 1] += q; }
         for (int j = 0; j < 5; j++) {
             FxChain c(R); c.set(e.k, true, (float)amts[j], -1, e.p); auto o = in;
             for (int p = 0; p < N; p += 512) c.process(o.data() + 2 * p, std::min(512, N - p));
@@ -48,6 +51,7 @@ int main() {
                 std::fprintf(stderr, "FAIL %s/%s amount %d: >18 dB RMS gain jump\n", e.k, e.p, amts[j]); ++failures;
             }
         }
+        in = plain;
         if (r[4] < -55.0) { std::fprintf(stderr, "FAIL %s/%s: effectively flat at 100%% (%.1f dB)\n", e.k, e.p, r[4]); ++failures; }
         // The amount control should not reverse dramatically. A small dip is expected for
         // phase/modulation effects, but a >9 dB reversal indicates a broken taper/parameter.
