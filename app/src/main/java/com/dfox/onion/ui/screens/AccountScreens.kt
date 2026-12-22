@@ -50,7 +50,10 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
                 )
             }
             if (ui.userEmail == null) PrimaryButton(if (ui.accountBusy) "…" else "Sign in", { activity?.let(vm::signIn) }, enabled = !ui.accountBusy)
-            else SubtleButton("Sign out", { vm.signOut(activity) })
+            else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                SubtleButton("Sign out", { vm.signOut(activity) })
+                Text(ui.userEmail.orEmpty(), color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp)
+            }
         }
         if (ui.billingPending) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(12.dp)).background(C.Surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

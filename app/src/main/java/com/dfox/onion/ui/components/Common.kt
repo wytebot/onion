@@ -162,7 +162,7 @@ fun ConfirmDialog(title: String, body: String, confirm: String, onDismiss: () ->
     )
 }
 
-data class SheetAction(val label: String, val icon: ImageVector, val danger: Boolean = false, val onClick: () -> Unit)
+data class SheetAction(val label: String, val icon: ImageVector, val danger: Boolean = false, val subtitle: String? = null, val onClick: () -> Unit)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -176,7 +176,10 @@ fun ActionSheet(title: String, actions: List<SheetAction>, onDismiss: () -> Unit
             ) {
                 Icon(a.icon, null, tint = if (a.danger) C.Danger else C.Text2)
                 Spacer(Modifier.width(16.dp))
-                Text(a.label, color = if (a.danger) C.Danger else C.Text)
+                Column {
+                    Text(a.label, color = if (a.danger) C.Danger else C.Text)
+                    a.subtitle?.let { Text(it, color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp) }
+                }
             }
         }
         Spacer(Modifier.height(24.dp))

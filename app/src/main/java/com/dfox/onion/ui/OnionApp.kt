@@ -156,7 +156,7 @@ fun OnionApp(vm: OnionViewModel) {
         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
         AlertDialog(
             onDismissRequest = { vm.clearSignInError() }, containerColor = C.Surface2,
-            title = { Text("Sign-in failed", color = C.Text) },
+            title = { Text("Sign-in didn't finish", color = C.Text) },
             text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(err, color = C.Text2) } },
             confirmButton = { TextButton({ clipboard.setText(androidx.compose.ui.text.AnnotatedString(err)) }) { Text("Copy", color = C.Accent) } },
             dismissButton = { TextButton({ vm.clearSignInError() }) { Text("Close", color = C.Text2) } },
@@ -172,7 +172,7 @@ fun OnionApp(vm: OnionViewModel) {
             if (act == null) vm.notify("Sign-in needs the app open") else vm.signIn(act)
         }
     } else {
-        SheetAction("Sign out (${ui.userEmail})", Icons.Default.Logout) { vm.signOut(act) }
+        SheetAction("Sign out", Icons.Default.Logout, subtitle = ui.userEmail) { vm.signOut(act) }
     }
     if (menu) ActionSheet(
         "Onion",

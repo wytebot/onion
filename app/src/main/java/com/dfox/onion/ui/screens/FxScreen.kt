@@ -114,8 +114,8 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Mix", color = C.Text, fontWeight = FontWeight.SemiBold)
             val laneClips = p.tracks.count { it.lane == track.lane }
-            LabeledSlider(if (laneClips > 1) "Volume (all $laneClips clips)" else "Volume", VolumeScale.linearToDb(track.volume), { vm.setVolume(id, track.id, VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(track.volume))
-            MonitorVolumeSlider(ui.monitorVolume) { vm.setMonitorVolume(it) }
+            LabeledSlider(if (laneClips > 1) "FX volume (all $laneClips clips)" else "FX volume", VolumeScale.linearToDb(track.clipVolume), { vm.setFxVolume(id, track.id, VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(track.clipVolume))
+            MonitorVolumeSlider(ui.monitorFxVolume) { vm.setMonitorFxVolume(it) }
             LabeledSlider("Pan", track.pan, { vm.setPan(id, track.id, it) }, -1f..1f,
                 if (track.pan == 0f) "Centre" else if (track.pan < 0) "L ${(-track.pan * 100).toInt()}" else "R ${(track.pan * 100).toInt()}")
             LabeledSlider("Timing offset", track.offsetMs.toFloat(), { vm.setOffset(id, track.id, it.toInt()) }, -500f..500f, "${track.offsetMs} ms")
