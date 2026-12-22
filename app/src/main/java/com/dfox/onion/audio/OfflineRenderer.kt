@@ -53,6 +53,7 @@ object OfflineRenderer {
     private fun session(project: Project, rate: Int): Session? {
         val s = Session(NativeBridge.nOfflineCreate(rate))
         NativeBridge.nOfflineSetTempo(s.handle, project.bpm)   // tempo-synced echo needs the project tempo too
+        NativeBridge.nOfflineSetKeyBlend(s.handle, KeyBlend.strength, KeyBlend.mask(project.musicalKey, project.scale))
         try {
             for (t in project.tracks) {
                 val source = t.playbackFile ?: continue
@@ -60,6 +61,7 @@ object OfflineRenderer {
                 if (file == null || !NativeBridge.nOfflineSetTrack(s.handle, t.id, file, t.effectiveVolume, t.pan, t.muted, t.solo, t.offsetMs)) {
                     s.close(); return null
                 }
+                NativeBridge.nOfflineSetBalance(s.handle, t.id, !RAW_VOCALS && t.kind == TrackKind.Vocal)
                 NativeBridge.nOfflineSetStudioMic(s.handle, t.id, !RAW_VOCALS && t.kind != TrackKind.Beat)
                 NativeBridge.nOfflineSetAutoLevel(s.handle, t.id, AutoLevel.targetDb(t.kind))   // same lift as live playback, so the export sounds like the preview
                 NativeBridge.nOfflineSetClipEdit(s.handle, t.id, t.trimStartMs, t.trimEndMs, t.fadeInMs, t.fadeOutMs)
