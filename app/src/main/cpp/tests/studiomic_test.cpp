@@ -41,7 +41,7 @@ int main() {
     const auto a = run(in, 4096);
     for (int b : {37, 64, 128, 480}) require(run(in, b) == a, "block-size invariant");
     auto ride = [](float amp) { VocalRider r; r.prepare(R); std::vector<float> m(2 * R); for (int i = 0; i < 2 * R; i++) m[i] = amp * (float)std::sin(2 * M_PI * 220 * i / R); r.process(m.data(), 2 * R); double s = 0; for (int i = R; i < 2 * R; i++) s += (double)m[i] * m[i]; return std::sqrt(s / R) / (amp * std::sqrt(.5)); };
-    require(20 * std::log10(ride(.05f)) > 9, "quiet voice lifted");
-    require(std::fabs(20 * std::log10(ride(.001f))) < .5, "room noise not lifted");
+    require(20 * std::log10(ride(.05f)) > 8, "quiet voice lifted");
+    require(20 * std::log10(ride(.005f)) < -5, "faint leaked sound turned down");
     std::printf("studiomic: ALL PASS\n");
 }

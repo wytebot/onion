@@ -20,13 +20,21 @@ class BillingApi(private val auth: AuthRepo) {
     private suspend fun tokenOrThrow(): String = auth.token() ?: throw IllegalStateException("Sign in first")
     private fun message(reply: Http.Reply, fallback: String): String = reply.json()?.optString("message")?.takeIf { it.isNotBlank() } ?: fallback
 
+    /** Why the last [status] call failed, for the error box. */
+    @Volatile var lastError = ""
+        private set
+
     /** Null means offline/unavailable; an inactive server reply is a definite no. */
     suspend fun status(): Status? {
-        if (!configured) return null
-        val t = auth.token() ?: return null
+        if (!configured) { lastError = "No server address in this build (onion.apiBaseUrl)"; return null }
+        val t = auth.token() ?: run { lastError = "No sign-in token. Sign out, then sign in again"; return null }
         return withContext(Dispatchers.IO) {
             val r = Http.get("$base/api/billing/status", t); val j = r.json()
-            if (!r.ok || j == null) return@withContext null
+            if (!r.ok || j == null) {
+                val said = j?.let { it.optString("message").ifBlank { it.optString("error") } }.orEmpty()
+                lastError = "GET $base/api/billing/status\n\nHTTP ${r.code}\n\nServer said: ${said.ifBlank { "(nothing readable)" }}"
+                return@withContext null
+            }
             val exp = j.optLong("expiresAt", 0L)
             val now = j.optLong("serverTime", System.currentTimeMillis())
             Status(j.optBoolean("active", false) && exp > now,

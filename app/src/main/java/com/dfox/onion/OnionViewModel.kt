@@ -288,10 +288,11 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _ui.map { s ->
                 val p = openId?.let { id -> s.projects.firstOrNull { it.id == id } }
-                listOf(s.liveTune, p?.musicalKey.orEmpty(), p?.scale.orEmpty(), s.keyBlend)
-            }.distinctUntilChanged().collect { (tune, key, scale, blend) ->
+                listOf(s.liveTune, p?.musicalKey.orEmpty(), p?.scale.orEmpty())
+            }.distinctUntilChanged().collect { (tune, key, scale) ->
                 val t = tune as Int
-                engine.setMonitorTune(if (t > 0) OboeAudioEngine.strong(t) / 100f else if (blend as Boolean) KeyBlend.STRENGTH else 0f, scaleMask(key as String, scale as String))
+                // No background blend here: the tuner delays the voice a few ms, heard as an echo against your own. Only Auto Tune, chosen by the user, tunes the monitor.
+                engine.setMonitorTune(if (t > 0) OboeAudioEngine.strong(t) / 100f else 0f, scaleMask(key as String, scale as String))
             }
         }
         KeyBlend.enabled = prefs.getBoolean("key_blend", true)
@@ -1977,7 +1978,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val before = billing.status()
             if (before == null) {
-                notify("Connect to the billing server and try again. We couldn't verify your current Pro status.")
+                _ui.update { it.copy(signInError = "Payment not started: your Pro status couldn't be checked.\n\n${billing.lastError}") }
                 _ui.update { it.copy(accountBusy = false) }
                 return@launch
             }
