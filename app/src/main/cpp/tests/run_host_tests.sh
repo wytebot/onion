@@ -66,3 +66,6 @@ echo "== loudness: vocals and beats are lifted to a strong level (never cut), pe
 g++ -O2 -std=c++17 -Wall -I.. studiomic_test.cpp -o "$OUT/studiomic"
 echo "== StudioMic: boxiness, body, air, transients, ceiling, block size, monitor rider"
 "$OUT/studiomic"
+g++ -O2 -std=c++17 -Wall -I.. keyblend_test.cpp -o "$OUT/keyblend"
+echo "== key blend: beat key detection and pitch pull"
+"$OUT/keyblend"

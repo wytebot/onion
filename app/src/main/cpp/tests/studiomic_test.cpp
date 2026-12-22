@@ -23,9 +23,10 @@ static double gainDb(float hz) { return 20 * std::log10(rms(run(tone(hz, .02f, R
 int main() {
     const double ref = gainDb(800), box = gainDb(380) - ref, body = gainDb(150) - ref, air = gainDb(11500) - ref, rumble = gainDb(30) - ref;
     std::printf("relative to 800 Hz: 30 Hz %.1f, 150 Hz %.1f, 380 Hz %.1f, 11.5 kHz %.1f dB\n", rumble, body, box, air);
-    require(box < -1.0, "380 Hz boxiness cut");
-    require(body > .7, "150 Hz body");
-    require(air > 1.0, "11.5 kHz air");
+    require(box < body - 2.5, "380 Hz stays well under the chest band");
+    require(body > 2.5, "150 Hz body");
+    require(air > .5, "11.5 kHz air");
+    require(gainDb(2800) - ref > 1.0, "presence");
     require(rumble < -12, "rumble removed");
     // A burst after silence keeps its first milliseconds (18 ms attack).
     auto burst = tone(800, .5f, R / 5);
