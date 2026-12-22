@@ -346,13 +346,14 @@ Chan phoneVocal(const Chan& in, int sr, float amount) {
 /** One-pass Auto Clean: declip, spectral denoise, plosive/breath repair, phone-mic fix, level rider, loudness finish. Float between stages (no 16-bit requantising). */
 Chan autoCleanChain(const Chan& in, int sr, float denoise, float phone, float loud) {
     Chan ch = in; removeDc(ch);
+    const float s = clamp01(denoise / 0.18f);   // the app passes 0.18 x strength
     for (auto& c : ch) declipOne(c, sr);
     vocalCheckCancel();
     { VocalProgressWindow w(0.f, 0.92f); ch = spectralDenoise(ch, sr, denoise); }   // the denoise is nearly all the time
     vocalCheckCancel(); vocalReportProgress(0.92f);
-    repairInPlace(ch, sr, 0.75f);
+    repairInPlace(ch, sr, 0.35f * s);
     if (phone > 0) ch = phoneVocal(ch, sr, phone);
-    steadyInPlace(ch, sr, 0.85f, 0.13f + 0.05f * clamp01(loud));
+    steadyInPlace(ch, sr, 0.45f * s, 0.13f + 0.05f * clamp01(loud));
     const auto m = mono(ch); double e = 0; size_t cnt = 0; for (float v : m) if (v > 0.002f) { e += (double)v * v; cnt++; }
     if (cnt) { const double rms = std::sqrt(e / cnt), want = 0.15 + 0.06 * clamp01(loud); const float gain = (float)std::min((double)dbToLin(6.f), want / std::max(rms, 1e-4)); if (gain > 1.f) for (auto& c : ch) for (auto& v : c) v *= gain; }
     softCeiling(ch, 0.89f);
