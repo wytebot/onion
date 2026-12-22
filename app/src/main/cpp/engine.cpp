@@ -119,6 +119,7 @@ bool Engine::setTrack(const std::string& id, const std::string& path, float vol,
     if (!mixer_) return false;
     auto t = std::make_shared<Track>();
     t->fx.reset(new FxChain(rate_));
+    t->tune.reset(new LiveTune(rate_));
     t->id = id;
     if (!path.empty()) {
         MappedPcm mp;

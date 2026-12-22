@@ -1,3 +1,5 @@
+#include "keydetect.h"
+#include "wav.h"
 #include <jni.h>
 #include <string>
 #include "engine.h"
@@ -35,6 +37,13 @@ FN(jboolean, nSetTrack)(JNIEnv* env, jobject, jlong h, jstring id, jstring path,
     return E(h)->setTrack(str(env, id), str(env, path), vol, pan, mute, solo, offsetMs);
 }
 FN(jfloat, nSetAutoLevel)(JNIEnv* env, jobject, jlong h, jstring id, jfloat targetDb) { return (jfloat)E(h)->setAutoLevel(str(env, id), targetDb); }
+FN(void, nSetKeyBlend)(JNIEnv*, jobject, jlong h, jfloat s, jint mask) { E(h)->setKeyBlend(s, mask); }
+FN(void, nSetBalance)(JNIEnv* env, jobject, jlong h, jstring id, jboolean on) { E(h)->setBalance(str(env, id), on); }
+FN(jint, nDetectKey)(JNIEnv* env, jobject, jstring path) {
+    onion::MappedPcm mp;
+    if (!onion::mapWavPcm16(str(env, path), 48000, mp)) return -1;
+    return onion::detectKey(mp.data, mp.frames, mp.channels, 48000);
+}
 FN(void, nSetStudioMic)(JNIEnv* env, jobject, jlong h, jstring id, jboolean on) { E(h)->setStudioMic(str(env, id), on); }
 FN(void, nUpdateTrack)(JNIEnv* env, jobject, jlong h, jstring id, jfloat vol, jfloat pan, jboolean mute, jboolean solo, jint offsetMs) {
     E(h)->updateTrack(str(env, id), vol, pan, mute, solo, offsetMs);
@@ -124,6 +133,8 @@ FN(jboolean, nOfflineSetTrack)(JNIEnv* env, jobject, jlong h, jstring id, jstrin
     return O(h)->setTrack(str(env, id), str(env, path), vol, pan, mute, solo, offsetMs);
 }
 FN(jfloat, nOfflineSetAutoLevel)(JNIEnv* env, jobject, jlong h, jstring id, jfloat targetDb) { return (jfloat)O(h)->setAutoLevel(str(env, id), targetDb); }
+FN(void, nOfflineSetKeyBlend)(JNIEnv*, jobject, jlong h, jfloat s, jint mask) { O(h)->setKeyBlend(s, mask); }
+FN(void, nOfflineSetBalance)(JNIEnv* env, jobject, jlong h, jstring id, jboolean on) { O(h)->setBalance(str(env, id), on); }
 FN(void, nOfflineSetStudioMic)(JNIEnv* env, jobject, jlong h, jstring id, jboolean on) { O(h)->setStudioMic(str(env, id), on); }
 FN(void, nOfflineSetClipEdit)(JNIEnv* env, jobject, jlong h, jstring id, jint trimStartMs, jint trimEndMs, jint fadeInMs, jint fadeOutMs) {
     O(h)->setClipEdit(str(env, id), trimStartMs, trimEndMs, fadeInMs, fadeOutMs);

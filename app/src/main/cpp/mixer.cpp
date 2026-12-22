@@ -137,7 +137,7 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
     {
         const auto* tracks = activeTracks_.load(std::memory_order_acquire);
         if (resetFxLater_.exchange(false, std::memory_order_relaxed) && tracks)
-            for (auto& t : *tracks) { if (t->fx) t->fx->requestReset(); t->mic.reset(); }
+            for (auto& t : *tracks) { if (t->fx) t->fx->requestReset(); t->mic.reset(); t->rider.reset(0.f); if (t->tune) t->tune->reset(); }
         bool anySolo = false;
         int64_t liveTotal = 0;
         if (tracks) for (auto& t : *tracks) {
@@ -182,6 +182,13 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 const bool useFx = t->fx && t->fx->active();
                 const bool studio = t->studio.load(std::memory_order_relaxed);
                 if (studio && !t->mic.ready()) t->mic.prepare(rate_);
+                const float blend = blend_.load(std::memory_order_relaxed);
+                const bool mono = studio && t->channels == 1;   // recorded takes; stereo material is left as it is
+                const bool tuned = mono && blend > 0.f && t->tune;
+                const bool ride = mono && t->balance.load(std::memory_order_relaxed);
+                if (tuned) t->tune->set(blend, blendMask_.load(std::memory_order_relaxed));
+                if (ride && !t->riderReady) { t->rider.prepare(rate_); t->rider.reset(0.f); t->riderReady = true; }
+                const int64_t lead = tuned ? rate_ / 200 : 0;   // read 5 ms ahead to make up for the tuner's delay
                 const int64_t sourceEnd = std::max<int64_t>(trimStart, t->frames - trimEnd);
                 const int64_t end = sourceEnd + (useFx ? t->fx->tailFrames() : 0);
                 const int64_t i0 = std::max<int64_t>(0, trimStart - start);
@@ -197,13 +204,23 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                     for (int64_t c0 = i0; c0 < i1; c0 += 4096) {
                         const int32_t cn = (int32_t)std::min<int64_t>(4096, i1 - c0);
                         for (int32_t j = 0; j < cn; j++) {
-                            const int64_t sf = start + c0 + j;
+                            const int64_t sf = start + c0 + j + lead;
                             float l = 0.f, r = 0.f;
                             if (sf >= trimStart && sf < sourceEnd) {
                                 if (t->channels == 2) { l = src[2 * sf] * k; r = src[2 * sf + 1] * k; } else { l = r = src[sf] * k; }
                             }
+                            scratch_[2 * j] = l; scratch_[2 * j + 1] = r;
+                        }
+                        if (tuned) {
+                            for (int32_t j = 0; j < cn; j++) mono_[j] = scratch_[2 * j];
+                            t->tune->process(mono_, cn);
+                            for (int32_t j = 0; j < cn; j++) scratch_[2 * j] = scratch_[2 * j + 1] = mono_[j];
+                        }
+                        for (int32_t j = 0; j < cn; j++) {
                             const float g = liftFrom + liftStep * (float)(c0 + j + 1);
-                            scratch_[2 * j] = softClip(l * g); scratch_[2 * j + 1] = softClip(r * g);
+                            float l = scratch_[2 * j] * g, r = scratch_[2 * j + 1] * g;
+                            if (ride) { t->rider.process(&l, 1); r = l; }
+                            scratch_[2 * j] = softClip(l); scratch_[2 * j + 1] = softClip(r);
                         }
                         if (studio) t->mic.process(scratch_, cn);
                         if (useFx) t->fx->process(scratch_, cn);

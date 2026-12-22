@@ -23,6 +23,8 @@ public:
     void updateTrack(const std::string& id, float vol, float pan, bool mute, bool solo, int offsetMs);
     /** Loader thread, after setTrack: measures the track's loudness and sets its constant lift toward targetDb (dBFS RMS). Returns the lift in dB. */
     float setAutoLevel(const std::string& id, float targetDb);
+    void setKeyBlend(float s, int mask) { if (mixer_) mixer_->setKeyBlend(s, mask); }
+    void setBalance(const std::string& id, bool on) { if (mixer_) if (auto t = mixer_->find(id)) t->balance.store(on); }
     void setStudioMic(const std::string& id, bool on) { if (mixer_) if (auto t = mixer_->find(id)) t->studio.store(on); }
     void setClipEdit(const std::string& id, int trimStartMs, int trimEndMs, int fadeInMs, int fadeOutMs);
     void setAutomation(const std::string& id, bool enabled, float start, float end);

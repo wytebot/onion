@@ -20,14 +20,14 @@ public:
     bool ready() const { return fs_ > 0; }
     void prepare(int rate) {
         fs_ = rate > 0 ? (float)rate : 48000.f;
-        eq_[0].highPass(fs_, 85.f, .707f);
-        eq_[1].peak(fs_, 150.f, .85f, 1.5f);
-        eq_[2].peak(fs_, 380.f, 1.15f, -3.0f);
-        eq_[3].peak(fs_, 1100.f, 1.4f, -1.5f);
-        eq_[4].peak(fs_, 2600.f, 1.6f, -1.5f);
+        eq_[0].highPass(fs_, 70.f, .707f);
+        eq_[1].peak(fs_, 140.f, .7f, 4.0f);       // bass and chest
+        eq_[2].peak(fs_, 380.f, 1.15f, -2.0f);    // boxiness
+        eq_[3].peak(fs_, 1100.f, 1.4f, -1.0f);
+        eq_[4].peak(fs_, 2800.f, .9f, 1.5f);      // presence: brings the voice forward
         eq_[5].peak(fs_, 4800.f, .8f, 1.8f);
-        eq_[6].highShelf(fs_, 11500.f, .7f, 2.5f);
-        att_ = std::exp(-1.f / (.018f * fs_));
+        eq_[6].highShelf(fs_, 11500.f, .7f, 1.5f);
+        att_ = std::exp(-1.f / (.025f * fs_));    // slow enough to let the punch of each word through
         rel_ = std::exp(-1.f / (.110f * fs_));
         reset();
     }
@@ -39,15 +39,15 @@ public:
             for (int c = 0; c < 2; ++c) {
                 float x = std::isfinite(io[2 * i + c]) ? io[2 * i + c] : 0.f;
                 for (auto& b : eq_) x = b.tick(x, c);
-                v[c] = std::tanh(1.12f * x) / 1.12f;
+                v[c] = std::tanh(1.3f * x) / 1.3f;
             }
-            // Stereo-linked 2:1 soft-knee leveler: threshold -18 dBFS, knee 10 dB.
-            const float over = fast::linToDb(std::max(std::fabs(v[0]), std::fabs(v[1]))) + 18.f;
-            const float want = over <= -5.f ? 0.f : over >= 5.f ? .5f * over : .5f * (over + 5.f) * (over + 5.f) / 20.f;
+            // Stereo-linked 3:1 soft-knee leveler: threshold -22 dBFS, knee 10 dB. Dense and close.
+            const float over = fast::linToDb(std::max(std::fabs(v[0]), std::fabs(v[1]))) + 22.f;
+            const float want = over <= -5.f ? 0.f : over >= 5.f ? .6667f * over : .6667f * (over + 5.f) * (over + 5.f) / 20.f;
             const float k = want > reduction_ ? att_ : rel_;
             reduction_ = k * reduction_ + (1.f - k) * want;
             if (reduction_ < 1e-6f) reduction_ = 0.f;
-            const float g = fast::dbToLin(1.5f - reduction_);
+            const float g = fast::dbToLin(4.f - reduction_);
             io[2 * i] = softClip(v[0] * g);
             io[2 * i + 1] = softClip(v[1] * g);
         }
@@ -76,7 +76,7 @@ private:
     float fs_ = 0, att_ = 0, rel_ = 0, reduction_ = 0;
 };
 
-// Live-monitor preamp: rides speech and singing towards -16 dBFS (0..+15 dB) and returns to unity on room noise.
+// Live-monitor preamp: rides speech and singing towards -14 dBFS (0..+15 dB) and returns to unity on room noise.
 class VocalRider {
 public:
     void prepare(int rate) {
@@ -85,7 +85,7 @@ public:
         envA_ = c(.010f); envR_ = c(.250f); down_ = c(.050f); up_ = c(.400f); actA_ = c(.005f); actR_ = c(.150f);
         reset();
     }
-    void reset() { env_ = 0.f; gainDb_ = 9.f; act_ = 0.f; }
+    void reset(float startDb = 9.f) { env_ = 0.f; gainDb_ = startDb; act_ = 0.f; }
     void process(float* mono, int n) {
         for (int i = 0; i < n; ++i) {
             const float x = std::isfinite(mono[i]) ? mono[i] : 0.f, p = x * x;
@@ -94,7 +94,7 @@ public:
             if (env_ < 1e-12f) env_ = 0.f;
             const float db = .5f * fast::linToDb(env_);
             if (db > -48.f) {
-                const float want = std::max(0.f, std::min(15.f, -16.f - db));
+                const float want = std::max(0.f, std::min(15.f, -14.f - db));
                 const float k = want < gainDb_ ? down_ : up_;
                 gainDb_ = k * gainDb_ + (1.f - k) * want;
             }

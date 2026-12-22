@@ -18,6 +18,7 @@ bool OfflineRender::setTrack(const std::string& id, const std::string& path, flo
     if (rate_ <= 0) return false;
     auto t = std::make_shared<Track>();
     t->fx.reset(new FxChain(rate_));
+    t->tune.reset(new LiveTune(rate_));
     t->id = id;
     if (!path.empty()) {
         MappedPcm mp;
@@ -88,6 +89,7 @@ double OfflineRender::renderTo(const std::string& only, const std::string& wavPa
 
     WavWriter w;
     if (!w.open(wavPath, rate_, 2)) return -1.0;
+    off.setKeyBlend(blend_, blendMask_);
     off.setRunning(true);
     std::vector<float> buf(2 * 4096);
     int64_t done = 0;

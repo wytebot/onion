@@ -18,6 +18,8 @@ public:
     // Same settings the live Engine takes, with the same clamping and unit conversions.
     bool setTrack(const std::string& id, const std::string& path, float vol, float pan, bool mute, bool solo, int offsetMs);
     float setAutoLevel(const std::string& id, float targetDb);
+    void setKeyBlend(float s, int mask) { blend_ = s; blendMask_ = mask; }
+    void setBalance(const std::string& id, bool on) { if (auto t = find(id)) t->balance.store(on); }
     void setStudioMic(const std::string& id, bool on) { if (auto t = find(id)) t->studio.store(on); }
     void setClipEdit(const std::string& id, int trimStartMs, int trimEndMs, int fadeInMs, int fadeOutMs);
     void setAutomation(const std::string& id, bool enabled, float start, float end);
@@ -36,6 +38,8 @@ private:
 
     int rate_;
     int bpm_ = 120;
+    float blend_ = 0.f;
+    int blendMask_ = 0xFFF;
     std::vector<std::shared_ptr<Track>> tracks_;
 };
 

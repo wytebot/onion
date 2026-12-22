@@ -15,6 +15,8 @@ public:
         mask_.store(scaleMask & 0xFFF);
         strength_.store(std::max(0.f, std::min(1.f, strength)));
     }
+    /** Audio thread: forget the history (after a seek). */
+    void reset() { std::fill(buf_, buf_ + kSize, 0.f); std::fill(dec_, dec_ + kDec, 0.f); w_ = dw_ = dn_ = hop_ = fade_ = 0; acc_ = 0.f; delay_ = old_ = 128.f; ratio_ = target_ = 1.f; period_ = 256.f; }
     void process(float* x, int n) {
         const float s = strength_.load(std::memory_order_relaxed);
         if (s <= 0.f) return;

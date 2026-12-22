@@ -37,6 +37,10 @@ struct Track {
     float smoothedLift = 1.f;
     std::atomic<bool> studio{false};   // vocal and choir tracks: StudioMic before the effects; never the beat
     StudioMic mic;
+    std::atomic<bool> balance{false};  // lead vocals only (not choir stacks): ride quiet phrases up
+    VocalRider rider;
+    bool riderReady = false;
+    std::unique_ptr<LiveTune> tune;    // background key blend; set once when the track is made
     std::atomic<bool> mute{false};
     std::atomic<bool> solo{false};
     std::atomic<int64_t> offsetFrames{0};
@@ -78,6 +82,8 @@ public:
     void setMonitorFx(const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset) { monFx_->set(key, enabled, amount, mixPercent, preset); }
     /** Preamp, level rider and StudioMic on the live monitor. On by default; host tests turn it off to check routing alone. */
     void setMonitorStudio(bool on) { monStudio_.store(on); }
+    /** Any thread. Gentle pitch correction to the project key on every vocal and choir track (0 = off). */
+    void setKeyBlend(float strength, int scaleMask) { blend_.store(std::max(0.f, std::min(1.f, strength))); blendMask_.store(scaleMask); }
     void setMonitorTune(float strength, int scaleMask) { monTune_->set(strength, scaleMask); }
     int rate() const { return rate_; }
     /** Asks the OS to read every track's audio into the page cache (call off the audio thread: play, seek, record start). */
@@ -102,6 +108,9 @@ private:
     std::unique_ptr<LiveTune> monTune_;
     std::atomic<bool> idleMon_{false};
     std::atomic<bool> monStudio_{true};
+    std::atomic<float> blend_{0.f};
+    std::atomic<int> blendMask_{0xFFF};
+    float mono_[4096];       // audio thread only
     StudioMic monMic_;       // audio thread only
     VocalRider monRider_;    // audio thread only
     float monTmp_[2048];
