@@ -340,13 +340,13 @@ struct FxChain::Impl {
     }
     void cfgDeess(const Spec& s) {
         const Name& p = s.preset; const float a = clampf(s.amount, 0, 100);
-        const float fc = p == "Air control" ? 9000.f : p == "Strong S control" ? 5800.f : 7200.f, q = p == "Air control" ? 1.f : p == "Strong S control" ? 1.1f : 1.4f;
+        const float fc = p == "Air control" ? 9000.f : p == "Strong S control" ? 5800.f : 7200.f, q = p == "Air control" ? 1.f : p == "Strong S control" ? .9f : 1.1f;
         ds_band.resize(1); ds_band.s[0].set(T::BP, (float)fs, fc, q);
         // The detector listens to a narrow band whose level sits well below the full signal, so the threshold has to be low for anything to trigger.
         // Amount moves it from -18 dB (gentle, already audible) to -38 dB (strong), with the ratio rising 3 -> 10.
+        // Strong from the first part of the slider: low threshold and a high ratio, on the S band only.
         const bool soft = !(p == "Air control") && !(p == "Strong S control");   // Soft S control, the default
-        if (soft) ds_comp.cfg((float)fs, -12 - a * .16f, 2.2f + a * .04f, 6, .001f, .06f, 0);
-        else ds_comp.cfg((float)fs, -18 - a * .2f - (p == "Strong S control" ? 1.f : 0.f), 3 + a * .07f, 6, .001f, .06f, 0);
+        ds_comp.cfg((float)fs, (soft ? -28.f : -31.f) - a * .22f, (soft ? 6.f : 8.f) + a * .12f, 6, .0005f, .06f, 0);
     }
     struct CS { float thr, ratio, knee, att, rel, mk; };
     void cfgComp(const Spec& s) {
@@ -687,14 +687,16 @@ void FxChain::processChunk(float* io, int32_t n) {
     }
     if (Spec* s = on(K_transient)) { Impl::Fade fd(d, K_transient, io, n);
         const Name& p = s->preset; const float a = clampf(s->amount / 100.f, 0, 1);
-        const float wA = (p == "Tight decay" ? 1.1f : p == "Soft attack" ? -.9f : 2.2f) * a, wD = (p == "Tight decay" ? -1.8f : p == "Soft attack" ? .15f : 0.f) * a;
-        if (d.ctr == 0) { d.trFast.set(T::LP, F, 65, .707f); d.trSlow.set(T::LP, F, 6, .707f); d.trBody.set(T::Peak, F, 170, .6f, 5.f * a); }   // body: up to +5 dB of chest
+        const float wA = (p == "Tight decay" ? 1.1f : p == "Soft attack" ? -.9f : 3.0f) * a, wD = (p == "Tight decay" ? -1.8f : p == "Soft attack" ? .15f : 0.f) * a;
+        if (d.ctr == 0) { d.trFast.set(T::LP, F, 65, .707f); d.trSlow.set(T::LP, F, 6, .707f); d.trBody.set(T::Peak, F, 190, .55f, 7.f * a); }   // body: up to +7 dB, wide enough for small speakers
         for (int32_t i = 0; i < n; i++) {
             const float r = .5f * (std::fabs(io[2 * i]) + std::fabs(io[2 * i + 1])), fa = d.trFast.run(r, 0), sl = d.trSlow.run(r, 0);
             const float atk = clampf((fa - sl) / (std::fabs(fa) + 1e-3f), 0, 1), dec = clampf((sl - fa) / (std::fabs(sl) + 1e-3f), 0, 1);
-            const float g = clampf(1 + wA * atk + wD * dec, .35f, 2.6f);
+            const float g = clampf(1 + wA * atk + wD * dec, .35f, 3.0f);
             for (int c = 0; c < 2; c++) {
-                const float y = d.trBody.run(io[2 * i + c], c) * g, m = std::fabs(y);
+                float y = d.trBody.run(io[2 * i + c], c) * g * (1.f + .4f * a);
+                y += .6f * a * (std::tanh(2.f * y) * .5f - y) + .12f * a * y * std::fabs(y);   // density and harmonics carry the weight on speakers with no deep bass
+                const float m = std::fabs(y);
                 io[2 * i + c] = m <= .8f ? y : std::copysign(.8f + .18f * std::tanh((m - .8f) / .18f), y);   // the bigger hits stay under full scale
             }
         }
