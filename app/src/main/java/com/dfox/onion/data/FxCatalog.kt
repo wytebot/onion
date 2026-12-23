@@ -29,8 +29,13 @@ private fun shift(label: String, st: Int, pro: Boolean = false) = FxChip(label, 
 /** The web FX page, section by section. A crown marks the chips that are Pro. */
 val FX_SECTIONS: List<FxSection> = listOf(
     FxSection("Bass & Punch", listOf(
-        card("Bass & Punch", mapOf("bass" to 50, "transient" to 40), mapOf("bass" to "Warmth", "transient" to "Punchy attack")),
+        // Clean up, body, then control. Stored amounts pass through OboeAudioEngine.strong(): 34 = high-pass at 80 Hz, 69 = 4:1.
+        card("Bass & Punch", mapOf("highpass" to 34, "bass" to 15, "saturation" to 20, "compressor" to 69, "transient" to 15),
+            mapOf("highpass" to "Vocal rumble cut", "bass" to "Chest body", "saturation" to "Warm tape", "compressor" to "Vocal", "transient" to "Punchy attack")),
         pro("Deep Thump"), pro("Warm Punch"), pro("Club Slam"), pro("Tight Low End"),
+    )),
+    FxSection("Headphone Vocal", listOf(
+        preset("Wide Double", "stereo", "Micro-pitch double"), preset("Studio Ambience", "reverb", "Vocal ambience"),
     )),
     FxSection("Tune", listOf(
         tune("Hard Tune", 100), tune("Natural Tune", 70), tune("Smooth Tune", 40),

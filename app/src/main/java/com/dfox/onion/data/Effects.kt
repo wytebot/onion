@@ -13,14 +13,14 @@ val EFFECTS: List<FxDef> = listOf(
     FxDef("compressor", "Compressor", "Comp", listOf("Vocal leveler", "Gentle", "Vocal", "Rap punch", "Heavy", "Massive")),
     FxDef("eq", "Equalizer", "EQ", listOf("Vocal clarity", "Brightness", "Mid-range scoop", "Low and high boost", "Deep & clear", "Telephone", "Behind you")),
     FxDef("echo", "Echo / Delay", "Echo", listOf("Right to left", "8th note bounce", "Resonant buzz", "Slinky", "Coin drop", "Slapback", "Dotted quarter", "Ping-pong", "Triplet bounce", "Quarter note", "Sixteenth note")),
-    FxDef("reverb", "Reverb", "Reverb", listOf("Stereo width", "Large hall", "Small club", "Long and narrow", "Cathedral", "Medium room")),
-    FxDef("bass", "Bass Boost", "Bass", listOf("Warmth", "Deep bass", "Bass lift", "Massive deep")),
+    FxDef("reverb", "Reverb", "Reverb", listOf("Stereo width", "Large hall", "Small club", "Long and narrow", "Cathedral", "Medium room", "Vocal ambience")),
+    FxDef("bass", "Bass Boost", "Bass", listOf("Warmth", "Deep bass", "Bass lift", "Massive deep", "Chest body")),
     FxDef("chorus", "Chorus / Doubler", "Chorus", listOf("Subtle double", "Wide chorus", "Thick vocal"), pro = true),
     FxDef("gate", "Noise Gate", "Gate", listOf("Gentle", "Room noise", "Strong gate")),
     FxDef("deesser", "De-esser", "De-ess", listOf("Soft S control", "Strong S control", "Air control")),
     FxDef("saturation", "Saturation", "Sat", listOf("Warm tape", "Tube colour", "Vintage drive")),
     FxDef("limiter", "Limiter", "Limit", listOf("Transparent peak", "Loudness catch", "Firm ceiling")),
-    FxDef("stereo", "Stereo Width", "Width", listOf("Natural width", "Wide vocal", "Narrow centre")),
+    FxDef("stereo", "Stereo Width", "Width", listOf("Natural width", "Wide vocal", "Narrow centre", "Micro-pitch double")),
     FxDef("highpass", "High-pass Filter", "HPF", listOf("Vocal rumble cut", "Plosive cleanup", "Thin radio")),
     FxDef("flanger", "Flanger", "Flange", listOf("Classic sweep", "Jet plane", "Subtle width"), pro = true),
     FxDef("phaser", "Phaser", "Phase", listOf("Warm phase", "Deep sweep", "Vintage swirl"), pro = true),
@@ -148,7 +148,7 @@ val PRESET_AMOUNT: Map<String, Int> = mapOf(
     "Deep sweep" to 80, "Vintage swirl" to 58, "Soft pulse" to 28, "Vintage tremolo" to 52, "Hard chop" to 88, "Slapback" to 30, "Dotted quarter" to 58, "Ping-pong" to 68, "Triplet bounce" to 74, "Quarter note" to 55, "Sixteenth note" to 50,
     "Lo-fi grit" to 35, "Arcade 8-bit" to 60, "Crunch" to 80, "Smooth sweep" to 40, "Fast flutter" to 55, "Hard ping" to 70, "Robot voice" to 55, "Metallic bell" to 45, "Slow tremor" to 35,
     "Warm cassette" to 30, "Worn VHS" to 55, "Warped cassette" to 75, "Dusty record" to 30, "Heavy crackle" to 70, "Old 78" to 55, "Low-pass sweep" to 50, "Band-pass sweep" to 55,
-    "Slow tide" to 40, "Super high" to 60, "Baby voice" to 75, "Behind you" to 75, "Distant voice" to 75,
+    "Slow tide" to 40, "Super high" to 60, "Baby voice" to 75, "Behind you" to 75, "Distant voice" to 75, "Micro-pitch double" to 50, "Vocal ambience" to 30, "Chest body" to 30,
 )
 
 data class GenrePreset(val name: String, val genre: String, val desc: String, val values: Map<String, Int>)
