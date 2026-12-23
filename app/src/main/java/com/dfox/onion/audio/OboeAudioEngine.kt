@@ -65,6 +65,9 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
     private var bpm = 120
 
     companion object {
+        /** Spectral denoise strength for new takes, 0..1. */
+        private const val TAKE_DENOISE = 0.5f
+
         private const val TAG = "OboeAudioEngine"
 
         /** Native parameters for one effect. Live and offline renders both use this, so they shape values the same way. */
@@ -338,7 +341,15 @@ class OboeAudioEngine private constructor(private var handle: Long) : AudioEngin
         val f = recFile; recFile = null
         _state.update { it.copy(recording = false, playing = false, inputLevel = 0f, positionSec = 0f, inputLost = false) }
         if (dur <= 0f || f == null) { f?.delete(); return RecordedTake(null, 0f) }
+        if (!RAW_VOCALS) cleanTake(f)
         return RecordedTake(f.absolutePath, dur)
+    }
+
+    /** Takes the steady mic hiss out of a finished take. Callers are already off the main thread. On any failure the take stays as recorded. */
+    private fun cleanTake(f: File) {
+        val tmp = File(f.parentFile, "${f.nameWithoutExtension}.clean.wav")
+        val ok = runCatching { NativeBridge.nVocal(f.absolutePath, tmp.absolutePath, 6, "", "", TAKE_DENOISE, 0f, 0f, 0, 0, false) }.getOrDefault(false)
+        if (!ok || !tmp.renameTo(f)) tmp.delete()
     }
 
     private fun startPoller() {
