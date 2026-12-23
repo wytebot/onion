@@ -4,7 +4,7 @@ package com.dfox.onion.audio
 object KeyBlend {
     /** Share of each note's pitch error that is corrected. */
     const val STRENGTH = 0.65f
-    @Volatile var enabled = true
+    @Volatile var enabled = false
     val strength: Float get() = if (enabled) STRENGTH else 0f
     val NOTES = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 

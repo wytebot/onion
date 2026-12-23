@@ -76,7 +76,7 @@ data class UiState(
     val monitorOn: Boolean = false,
     /** Auto Tune 0..100 for the live monitor and the next take. */
     val liveTune: Int = 0,
-    val keyBlend: Boolean = true,
+    val keyBlend: Boolean = false,
     /** Live monitor level, linear gain (1.0 = 0 dB gain). */
     val monitorVolume: Float = 1f,
     /** The FX page's own live volume. It is added (in dB) to [monitorVolume], the Studio one. */
@@ -295,7 +295,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
                 engine.setMonitorTune(if (t > 0) OboeAudioEngine.strong(t) / 100f else 0f, scaleMask(key as String, scale as String))
             }
         }
-        KeyBlend.enabled = prefs.getBoolean("key_blend", true)
+        KeyBlend.enabled = prefs.getBoolean("key_blend", false)
         _ui.update { it.copy(keyBlend = KeyBlend.enabled) }
         // A new beat in the open project sets the project key, once, so the blend follows the music.
         viewModelScope.launch {
