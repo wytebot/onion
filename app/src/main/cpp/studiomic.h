@@ -76,7 +76,8 @@ private:
     float fs_ = 0, att_ = 0, rel_ = 0, reduction_ = 0;
 };
 
-// Live-monitor preamp: rides speech and singing towards -14 dBFS (0..+9 dB) and turns faint sound down by up to 6 dB.
+// Live-monitor preamp: rides speech and singing towards -14 dBFS (0..+5 dB) and turns faint sound down by up to 3 dB.
+// Both are kept small on purpose: this gain also moves the mic hiss, which is heard as noise that comes and goes with the voice.
 class VocalRider {
 public:
     void prepare(int rate) {
@@ -85,7 +86,7 @@ public:
         envA_ = c(.010f); envR_ = c(.250f); down_ = c(.050f); up_ = c(.400f); actA_ = c(.005f); actR_ = c(.150f);
         reset();
     }
-    void reset(float startDb = 9.f) { env_ = 0.f; gainDb_ = startDb; act_ = 0.f; }
+    void reset(float startDb = 5.f) { env_ = 0.f; gainDb_ = startDb; act_ = 0.f; }
     void process(float* mono, int n) {
         for (int i = 0; i < n; ++i) {
             const float x = std::isfinite(mono[i]) ? mono[i] : 0.f, p = x * x;
@@ -94,18 +95,18 @@ public:
             if (env_ < 1e-12f) env_ = 0.f;
             const float db = .5f * fast::linToDb(env_);
             if (db > -40.f) {
-                const float want = std::max(0.f, std::min(9.f, -14.f - db));
+                const float want = std::max(0.f, std::min(5.f, -14.f - db));
                 const float k = want < gainDb_ ? down_ : up_;
                 gainDb_ = k * gainDb_ + (1.f - k) * want;
             }
             const float open = std::max(0.f, std::min(1.f, (db + 44.f) / 8.f));
             const float a = open > act_ ? actA_ : actR_;
             act_ = a * act_ + (1.f - a) * open;
-            mono[i] = softClip(x * fast::dbToLin(gainDb_ * act_ - 6.f * (1.f - act_)));   // faint sound (leaked beat, room) is turned down
+            mono[i] = softClip(x * fast::dbToLin(gainDb_ * act_ - 3.f * (1.f - act_)));   // faint sound (leaked beat, room) is turned down
         }
     }
 private:
-    float env_ = 0, gainDb_ = 9, act_ = 0, envA_ = 0, envR_ = 0, down_ = 0, up_ = 0, actA_ = 0, actR_ = 0;
+    float env_ = 0, gainDb_ = 5, act_ = 0, envA_ = 0, envR_ = 0, down_ = 0, up_ = 0, actA_ = 0, actR_ = 0;
 };
 
 }  // namespace onion
