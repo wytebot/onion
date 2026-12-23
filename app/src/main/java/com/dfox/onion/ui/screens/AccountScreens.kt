@@ -101,7 +101,7 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(if (currency == "USD") "$" + "%.2f".format(plan.usd) else "₦" + String.format("%,.0f", plan.usd * ui.usdNgnRate), color = C.Text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(if (currency == "USD") "USD" else "≈ NGN", color = C.Text3, fontSize = 9.sp)
+                        Text(if (currency == "USD") "≈ ₦" + String.format("%,.0f", plan.usd * ui.usdNgnRate) else "$" + "%.2f".format(plan.usd), color = C.Text2, fontSize = 12.sp)
                     }
                     Spacer(Modifier.width(12.dp))
                     PrimaryButton(if (ui.userEmail == null) "Sign in" else "Choose", { activity?.let { vm.buy(plan.id, it, currency) } }, enabled = !ui.accountBusy)
@@ -121,7 +121,11 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
                                 Text(tx.reference, color = C.Text3, fontSize = 9.sp)
                                 Text(if (tx.createdAt > 0) java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(tx.createdAt)) else "Date unavailable", color = C.Text2, fontSize = 10.sp)
                             }
-                            Text(if (tx.currency == "USD") "$" + "%.2f".format(tx.amount) else "₦" + String.format("%,.0f", tx.amount), color = C.Text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(if (tx.currency == "USD") "$" + "%.2f".format(tx.amount) else "₦" + String.format("%,.0f", tx.amount), color = C.Text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                // A dollar bill also shows naira, at the current rate (not necessarily the rate on the day it was made).
+                                if (tx.currency == "USD") Text("≈ ₦" + String.format("%,.0f", tx.amount * ui.usdNgnRate), color = C.Text2, fontSize = 10.sp)
+                            }
                         }
                     }
                 }
