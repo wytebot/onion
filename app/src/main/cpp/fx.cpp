@@ -245,6 +245,7 @@ struct FxChain::Impl {
     float gateEnv = 0, gateKA = 0, gateKR = 0; bool gateOpen = false;
     Comp comp1, comp2, ds_comp, lim;
     Delay chA, chB, echoL, echoR, limA, limB;
+    Delay msBuf; float msPh = 0;        // Micro-pitch double (a Stereo Width preset): its own line, so it can run together with the chorus
     float echoTs = 0;                    // current echo time in frames; glides towards the tempo target
     float lfoA = 0, lfoB = 0, lfoC = 0;
     Rev rvMain, rvSpring, rvDist;
@@ -272,7 +273,7 @@ struct FxChain::Impl {
 
     explicit Impl(int rate) : fs(rate) {
         for (int k = 0; k < K_COUNT; k++) enStart[k] = enEnd[k] = 0.f;
-        chA.init(fs / 10); chB.init(fs / 10); echoL.init((int)(fs * 2.5f)); echoR.init((int)(fs * 2.5f));   // room for a dotted quarter at 40 BPM
+        chA.init(fs / 10); chB.init(fs / 10); msBuf.init(fs / 10); echoL.init((int)(fs * 2.5f)); echoR.init((int)(fs * 2.5f));   // room for a dotted quarter at 40 BPM
         limA.init((int)(fs * .004f) + 4); limB.init((int)(fs * .004f) + 4);
         flA.init((int)(fs * .06f)); lfA.init((int)(fs * .06f)); lfB.init((int)(fs * .06f)); tapeA.init((int)(fs * .06f)); tapeB.init((int)(fs * .06f));
         rvMain.init(fs); rvSpring.init(fs); rvDist.init(fs);
@@ -296,7 +297,7 @@ struct FxChain::Impl {
         if (s.preset == "Plosive cleanup" || s.preset == "Thin radio") {
             const float f = s.preset == "Plosive cleanup" ? 130 + a * .6f : 300 + a * 1.2f;
             hp.resize(2); hp.s[0].set(T::HP, (float)fs, f, .54f); hp.s[1].set(T::HP, (float)fs, f, 1.3f);
-        } else { const float f = clampf(55 + a * .5f, 55, 90); hp.resize(2); hp.s[0].set(T::HP, (float)fs, f, .54f); hp.s[1].set(T::HP, (float)fs, f, 1.3f); }
+        } else { const float f = clampf(55 + a * .5f, 55, 90); hp.resize(2); hp.s[0].set(T::HP, (float)fs, f, -5.33f); hp.s[1].set(T::HP, (float)fs, f, 2.32f); }   // Q is in dB: a flat 4th-order Butterworth, no bump above the cut
     }
     struct Band { T t; float f, q, g; };
     void cfgEq(const Spec& s) {
@@ -329,11 +330,13 @@ struct FxChain::Impl {
         const Name& p = s.preset;
         const bool deep = p == "Deep bass", lift = p == "Bass lift", massive = p == "Massive deep";
         bassBody.resize(3);
-        if (deep) { bassBody.s[0].set(T::LowShelf, F, 75, .72f, 3 + 8 * a); bassBody.s[1].set(T::Peak, F, 110, .9f, 1 + 4 * a); bassBody.s[2].set(T::Peak, F, 320, 1.05f, -(1.5f + 2 * a)); }
+        const bool chest = p == "Chest body";   // +2 to +4 dB around 120 to 200 Hz and nothing else; the Bass & Punch card
+        if (chest) { bassBody.s[0].set(T::Peak, F, 155, 1.1f, 1.f + 1.5f * a); bassBody.s[1].set(T::Peak, F, 155, 1.1f, 0); bassBody.s[2].set(T::Peak, F, 320, 1.05f, -1.f * a); }
+        else if (deep) { bassBody.s[0].set(T::LowShelf, F, 75, .72f, 3 + 8 * a); bassBody.s[1].set(T::Peak, F, 110, .9f, 1 + 4 * a); bassBody.s[2].set(T::Peak, F, 320, 1.05f, -(1.5f + 2 * a)); }
         else if (lift) { bassBody.s[0].set(T::LowShelf, F, 100, .72f, 1.5f + 3.5f * a); bassBody.s[1].set(T::Peak, F, 165, 1.2f, 2.5f + 6 * a); bassBody.s[2].set(T::Peak, F, 230, 1.f, 1 + 3.5f * a); }
         else if (massive) { bassBody.s[0].set(T::LowShelf, F, 55, .72f, 4 + 9 * a); bassBody.s[1].set(T::Peak, F, 90, .8f, 2 + 4 * a); bassBody.s[2].set(T::Peak, F, 300, 1.05f, -(2 + 3 * a)); }
         else { bassBody.s[0].set(T::LowShelf, F, 125, .72f, 2 + 5.5f * a); bassBody.s[1].set(T::Peak, F, 190, .82f, 1 + 4.5f * a); bassBody.s[2].set(T::Peak, F, 320, 1.05f, -(1 + 1.2f * a)); }
-        bassRumble.resize(1); bassRumble.s[0].set(T::HP, F, massive ? 30.f : deep ? 38.f : 75.f, .707f);
+        bassRumble.resize(1); bassRumble.s[0].set(T::HP, F, massive || chest ? 30.f : deep ? 38.f : 75.f, .707f);
         bassLo.resize(1); bassLo.s[0].set(T::LP, F, lift ? 200.f : (deep || massive) ? 110.f : 160.f, .707f);
         bassHp.resize(1); bassHp.s[0].set(T::HP, F, lift ? 180.f : massive ? 100.f : 140.f, .707f);
         bassLp.resize(1); bassLp.s[0].set(T::LP, F, lift ? 520.f : massive ? 260.f : 350.f, .707f);
@@ -387,7 +390,10 @@ struct FxChain::Impl {
         else if (p == "Long and narrow") { sp = {2.8f, .018f, .55f}; lp = 4800.f; hp = 480.f; }
         else if (p == "Stereo width") { sp = {2.0f, .012f, .35f}; lp = 11000.f; hp = 220.f; }
         const float amt = std::round(clampf(s.amount, 0, 100) / 10.f) * 10.f;
-        rvMain.setup(std::min(sp.t * (.7f + amt / 160.f), 6.f), sp.damp * .9f, sp.pre, lp, hp);
+        float decay = std::min(sp.t * (.7f + amt / 160.f), 6.f);
+        // Short room behind a lead vocal: 0.6 to 1.0 s whatever the Amount, with the send high-passed at 300 Hz.
+        if (p == "Vocal ambience") { decay = .6f + .004f * clampf(s.amount, 0, 100); sp.pre = .012f; sp.damp = .5f; lp = 9000.f; hp = 300.f; }
+        rvMain.setup(decay, sp.damp * .9f, sp.pre, lp, hp);
     }
     void cfgSpring(const Spec& s) {
         float decay = 2.2f, dark = .35f; if (s.preset == "Dub tank") { decay = 3.8f; dark = .75f; } else if (s.preset == "Short spring") { decay = 1.1f; dark = .25f; }
@@ -457,6 +463,7 @@ struct FxChain::Impl {
             case K_compressor: comp1.clear(); comp2.clear(); break;
             case K_saturation: satTone.reset(); break;
             case K_chorus: chA.clear(); chB.clear(); break;
+            case K_stereo: msBuf.clear(); msPh = 0; break;
             case K_echo: echoL.clear(); echoR.clear(); fbLp.reset(); fbHp.reset(); break;
             case K_reverb: rvMain.clear(); revEnvL = revEnvR = 0; break;
             case K_limiter: lim.clear(); limA.clear(); limB.clear(); break;
@@ -554,7 +561,7 @@ struct FxChain::Impl {
     void clearAll() {
         for (auto* c : {&hp, &eq, &tel, &bassBody, &bassRumble, &bassLo, &bassHp, &bassLp, &ds_band, &satTone, &fbLp, &fbHp, &revHpL, &revHpR, &revLpL, &revLpR, &chBand}) c->clear();
         comp1.clear(); comp2.clear(); ds_comp.clear(); lim.clear();
-        chA.clear(); chB.clear(); echoL.clear(); echoR.clear(); flA.clear(); lfA.clear(); lfB.clear(); tapeA.clear(); tapeB.clear();
+        chA.clear(); chB.clear(); msBuf.clear(); msPh = 0; echoL.clear(); echoR.clear(); flA.clear(); lfA.clear(); lfB.clear(); tapeA.clear(); tapeB.clear();
         rvMain.clear(); rvSpring.clear(); rvDist.clear();
         for (auto& b : swF) b.clear();
         awF.clear(); exHp.clear(); trFast.clear(); trSlow.clear(); trBody.clear(); tapeHp.clear(); tapeLp.clear(); hissHp.clear(); hissLp.clear(); vinHp.clear(); vinLp.clear();
@@ -737,6 +744,23 @@ void FxChain::processChunk(float* io, int32_t n) {
             io[2 * i] = io[2 * i] * dryC + wl * a; io[2 * i + 1] = io[2 * i + 1] * dryC + wr * a;
         }
     }
+    if (Spec* s = on(K_stereo); s && s->preset == "Micro-pitch double") { Impl::Fade fd(d, K_stereo, io, n);
+        // -9 cents on the left, +9 cents on the right and 15 ms later. Added around the untouched voice, which stays the loudest part,
+        // so a phone speaker (mono) still plays it clearly. Each shifter is two crossfaded taps sweeping a 20 ms window.
+        const float a = clampf(s->amount / 100.f, 0, 1), g = a > 0 ? clampf(s->mix, 0, 1) * (.35f + .5f * a) : 0.f;
+        const float win = .020f * F, base = .001f * F, haas = .015f * F;
+        static const float rate = std::pow(2.f, 9.f / 1200.f) - 1.f;
+        for (int32_t i = 0; i < n; i++) {
+            d.msBuf.push(.5f * (io[2 * i] + io[2 * i + 1]));
+            d.msPh += rate / win; if (d.msPh >= 1.f) d.msPh -= 1.f;
+            const float p0 = d.msPh, p1 = p0 < .5f ? p0 + .5f : p0 - .5f;
+            const float s0 = std::sin(PI * p0), w0 = s0 * s0, w1 = 1.f - w0;
+            // growing delay = lower pitch (left), shrinking delay = higher pitch (right)
+            const float l = d.msBuf.tap(base + p0 * win) * w0 + d.msBuf.tap(base + p1 * win) * w1;
+            const float r = d.msBuf.tap(base + haas + (1.f - p0) * win) * w0 + d.msBuf.tap(base + haas + (1.f - p1) * win) * w1;
+            io[2 * i] += l * g; io[2 * i + 1] += r * g;
+        }
+    }
     if (Spec* s = on(K_echo)) { Impl::Fade fd(d, K_echo, io, n);
         // Rhythmic presets are beat fractions of the project tempo; the rest keep fixed millisecond times.
         struct EchoTime { const char* name; float beats; float ms; };
@@ -806,7 +830,7 @@ void FxChain::processChunk(float* io, int32_t n) {
             io[2 * i] = l * dry + oL * (1.f + .35f * bal) * wet; io[2 * i + 1] = r * dry + oR * (1.f - .35f * bal) * wet;
         }
     }
-    if (Spec* s = on(K_stereo)) { Impl::Fade fd(d, K_stereo, io, n);
+    if (Spec* s = on(K_stereo); s && !(s->preset == "Micro-pitch double")) { Impl::Fade fd(d, K_stereo, io, n);
         const Name& p = s->preset;
         // Each preset has its own ceiling, so Natural width and Wide vocal stay apart however far the slider goes (they used to meet at the same cap).
         const bool narrowP = p == "Narrow centre", wideP = p == "Wide vocal";
