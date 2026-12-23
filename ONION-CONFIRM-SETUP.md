@@ -1,7 +1,7 @@
 # Onion payment confirmation endpoint
 
 **URL (set in WyBuild as `ONION_PAYMENT_CONFIRM_URL`):**
-`https://onion-wytebot.vercel.app/api/onion-payment-confirm`
+`https://onion-seven-eta.vercel.app/api/onion-payment-confirm`
 
 **Shared secret:** `ONION_WEBHOOK_SHARED_SECRET` must be the same value in WyBuild and in this project's Vercel environment. Requests without it get 401.
 
