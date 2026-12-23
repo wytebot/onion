@@ -64,6 +64,10 @@ export default function handler(req, res) {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
-  if (!/^[A-Za-z0-9+/=]{20,}$/.test(key)) { res.statusCode = 500; return res.end('FLW_ENCRYPTION_KEY is not configured'); }
+  let keyBytes;
+  try { keyBytes = Buffer.from(key, 'base64'); } catch { keyBytes = Buffer.alloc(0); }
+  if (!key || keyBytes.length !== 32 || keyBytes.toString('base64').replace(/=+$/, '') !== key.replace(/=+$/, '')) {
+    res.statusCode = 500; return res.end('FLW_ENCRYPTION_KEY must be the Base64-encoded 32-byte Flutterwave v4 AES-256-GCM key');
+  }
   res.end(PAGE.replace('__KEY__', JSON.stringify(key)));
 }
