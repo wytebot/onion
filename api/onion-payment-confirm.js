@@ -7,7 +7,8 @@
 // The payment is trusted only through the amount, currency and reference of the pending Onion order.
 // Non-2xx answers make WyBuild retry, so "not yet" cases answer 404 and never grant anything.
 import crypto from 'node:crypto';
-import { onionStore } from './onion-store.js';
+import { onionStore, connectOnionStore } from './onion-store.js';
+import { createStore } from './_lib/store.js';
 
 // Onion's sale prices (app/src/main/java/com/dfox/onion/data/Model.kt, PLANS). USD only.
 export const PLAN_PRICES_USD = { daily: 0.5, weekly: 1, monthly: 3, yearly: 34 };
@@ -88,6 +89,8 @@ export async function confirmOnionPayment({ secretHeader, expectedSecret, body, 
   });
   return { status: 200, body: { applied: !!result.applied, expiresAt: result.expiresAt } };
 }
+
+if (process.env.FIREBASE_SERVICE_ACCOUNT) connectOnionStore(createStore());
 
 // Vercel Node.js function entry point.
 export default async function handler(req, res) {
