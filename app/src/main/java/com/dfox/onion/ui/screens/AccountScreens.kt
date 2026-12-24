@@ -31,15 +31,21 @@ import com.dfox.onion.OnionViewModel
 import com.dfox.onion.data.*
 import com.dfox.onion.ui.components.*
 import com.dfox.onion.ui.theme.OnionColors as C
+import kotlinx.coroutines.launch
 
 @Composable
 fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshPro() }
+    val scope = rememberCoroutineScope()
+    var checkout by remember { mutableStateOf<com.dfox.onion.account.BillingApi.Checkout?>(null) }
+    var checkoutPlan by remember { mutableStateOf<Plan?>(null) }
+    var checkoutBusy by remember { mutableStateOf(false) }
+    var checkoutError by remember { mutableStateOf("") }
+    var currency by remember { mutableStateOf("USD") }
+    val activity = LocalContext.current as? android.app.Activity
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         OnionTopBar("Onion Pro", onBack = onBack)
-        val activity = LocalContext.current as? android.app.Activity
-        var currency by remember { mutableStateOf("USD") }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(ui.userEmail ?: "Not signed in", color = C.Text, fontWeight = FontWeight.SemiBold)
@@ -104,7 +110,19 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
                         Text(if (currency == "USD") "≈ ₦" + String.format("%,.0f", plan.usd * ui.usdNgnRate) else "$" + "%.2f".format(plan.usd), color = C.Text2, fontSize = 12.sp)
                     }
                     Spacer(Modifier.width(12.dp))
-                    PrimaryButton(if (ui.userEmail == null) "Sign in" else "Choose", { activity?.let { vm.buy(plan.id, it, currency) } }, enabled = !ui.accountBusy)
+                    PrimaryButton(
+                        if (ui.userEmail == null) "Sign in" else if (checkoutBusy) "…" else "Choose",
+                        {
+                            if (ui.userEmail == null) activity?.let(vm::signIn)
+                            else if (!checkoutBusy) scope.launch {
+                                checkoutBusy = true; checkoutError = ""
+                                vm.prepareNativeCheckout(plan.id, currency)
+                                    .onSuccess { checkoutPlan = plan; checkout = it }
+                                    .onFailure { checkoutError = it.message ?: "Couldn't start payment" }
+                                checkoutBusy = false
+                            }
+                        }, enabled = !ui.accountBusy && !checkoutBusy
+                    )
                 }
             }
         }
@@ -135,7 +153,22 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
             Icon(Icons.Default.Shield, null, tint = C.Text3, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
             Text("Pay by card in dollars or naira. Pro activates after the server confirms your payment.", color = C.Text2, fontSize = 12.sp)
         }
+        if (checkoutError.isNotBlank()) Text(checkoutError, Modifier.padding(horizontal = 16.dp), color = C.Danger, fontSize = 12.sp)
         Spacer(Modifier.height(32.dp))
+    }
+    val activeCheckout = checkout
+    val activePlan = checkoutPlan
+    if (activeCheckout != null && activePlan != null) {
+        val amount = if (currency == "USD") "$" + "%.2f".format(activePlan.usd)
+            else "₦" + String.format("%,.0f", activePlan.usd * ui.usdNgnRate)
+        NativePaymentSheet(
+            checkout = activeCheckout,
+            planName = activePlan.name,
+            amountLabel = amount,
+            onDismiss = { checkout = null; checkoutPlan = null },
+            onCharge = { payload -> vm.chargeNativePayment(activeCheckout.ticket, payload) },
+            onPending = { vm.nativePaymentPending(activeCheckout.reference) },
+        )
     }
 }
 

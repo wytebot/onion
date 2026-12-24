@@ -70,3 +70,19 @@ test('token checks', async () => {
   await assert.rejects(verifyUser(make('onion001'), { ...opts, now: 3000e3 }));
   await assert.rejects(verifyUser('Bearer a.b.c', opts));
 });
+
+test('native checkout returns a one-order ticket and public encryption key', async () => {
+  const previous = process.env.FLW_ENCRYPTION_KEY;
+  process.env.FLW_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  try {
+    const store = createStore(fake());
+    const [code, result] = await checkout({ user: { uid: 'native-user', email: 'native@example.com' }, plan: 'daily', currency: 'NGN', origin: 'https://onion.example', store, now: 10_000 });
+    assert.equal(code, 200);
+    assert.equal(result.paymentTicket, result.checkoutUrl.split('#')[1]);
+    assert.equal(readTicket(result.paymentTicket, 10_001), result.txRef);
+    assert.equal(result.encryptionKey, process.env.FLW_ENCRYPTION_KEY);
+  } finally {
+    if (previous === undefined) delete process.env.FLW_ENCRYPTION_KEY;
+    else process.env.FLW_ENCRYPTION_KEY = previous;
+  }
+});

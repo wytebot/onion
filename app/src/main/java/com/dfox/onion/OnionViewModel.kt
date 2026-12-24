@@ -1970,6 +1970,27 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Creates a one-order ticket for the native Onion payment sheet; no browser is launched. */
+    suspend fun prepareNativeCheckout(plan: PlanId, currency: String): Result<com.dfox.onion.account.BillingApi.Checkout> {
+        if (!auth.signedIn) return Result.failure(IllegalStateException("Sign in first to buy Onion Pro"))
+        val status = billing.status() ?: return Result.failure(IllegalStateException("Payment not started: couldn't verify your Pro status. ${billing.lastError}"))
+        return billing.checkout(plan, currency)
+    }
+
+    /** Submits a native-sheet payment step using the signed, single-order ticket. */
+    suspend fun chargeNativePayment(ticket: String, payload: org.json.JSONObject): Result<org.json.JSONObject> =
+        billing.charge(ticket, payload)
+
+    /** Starts the same server-authoritative pending-payment reconciliation used by hosted checkout. */
+    fun nativePaymentPending(reference: String?, previousExpiry: Long = _ui.value.proExpiresAt) {
+        prefs.edit().putLong("billing_pending_at", System.currentTimeMillis())
+            .putString("billing_pending_plan", "native")
+            .putLong("billing_pending_previous_expiry", previousExpiry)
+            .putString("billing_pending_ref", reference.orEmpty()).apply()
+        _ui.update { it.copy(billingPending = true) }
+        refreshPro()
+    }
+
     /** Opens the hosted checkout in the browser; Pro turns on when the server confirms the payment (see [refreshPro] on resume). */
     fun buy(plan: PlanId, activity: Activity, currency: String = "USD") {
         if (!auth.signedIn) { signIn(activity); return }

@@ -11,7 +11,7 @@ import java.net.URL
 /** Native client for Onion's web billing contract. The server is always authoritative for money and entitlement. */
 class BillingApi(private val auth: AuthRepo) {
     data class Status(val active: Boolean, val plan: PlanId?, val expiresAt: Long, val serverTime: Long, val usdNgnRate: Double)
-    data class Checkout(val url: String, val reference: String?)
+    data class Checkout(val url: String, val reference: String?, val ticket: String, val encryptionKey: String)
     data class Transaction(val reference: String, val plan: String, val amount: Double, val currency: String, val status: String, val createdAt: Long, val paidAt: Long, val expiresAt: Long)
 
     val base: String get() = BuildConfig.API_BASE_URL.trimEnd('/')
@@ -55,9 +55,20 @@ class BillingApi(private val auth: AuthRepo) {
             val j = r.json()
             val raw = j?.optString("checkoutUrl").orEmpty()
             val safe = runCatching { URL(raw) }.getOrNull()
-            if (r.ok && safe?.protocol == "https") Result.success(Checkout(raw, j?.optString("txRef")?.takeIf { it.isNotBlank() }))
+            val ticket = j?.optString("paymentTicket").orEmpty().ifBlank { runCatching { URL(raw).ref }.getOrNull().orEmpty() }
+            val key = j?.optString("encryptionKey").orEmpty()
+            if (r.ok && safe?.protocol == "https" && ticket.isNotBlank() && key.isNotBlank()) Result.success(Checkout(raw, j?.optString("txRef")?.takeIf { it.isNotBlank() }, ticket, key))
             else Result.failure(IllegalStateException(message(r, "Couldn't start checkout (${r.code})")))
         }
+    }
+
+    /** Sends already-encrypted card/authorization data to the ticket-scoped charge endpoint. */
+    suspend fun charge(ticket: String, payload: JSONObject): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val body = JSONObject(payload.toString()).put("ticket", ticket)
+        val r = Http.postJson("$base/api/billing/charge", body)
+        val j = r.json()
+        if (r.ok && j != null) Result.success(j)
+        else Result.failure(IllegalStateException(message(r, "Payment could not be processed (${r.code})")))
     }
 
     suspend fun history(): List<Transaction>? {

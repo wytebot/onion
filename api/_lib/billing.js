@@ -19,9 +19,10 @@ export async function checkout({ user, plan, currency, origin, store, now = Date
   if (!user.email) return [400, { message: 'Your Google account has no email address' }];
   if (!(await store.allow(user.uid, 8, 600))) return [429, { message: 'Too many attempts. Wait a few minutes' }];
   const amount = currency === 'USD' ? PLAN_PRICES_USD[plan] : Math.round(PLAN_PRICES_USD[plan] * usdNgn());
-  const reference = `onion_${crypto.randomBytes(12).toString('hex')}`;
+  const reference = `onion-${crypto.randomBytes(12).toString('hex')}`;
   await store.createOrder({ reference, login: user.uid, email: user.email, plan, currency, amount, status: 'pending', createdAt: now });
-  return [200, { checkoutUrl: `${origin}/api/billing/pay#${makeTicket(reference, now)}`, txRef: reference }];
+  const paymentTicket = makeTicket(reference, now);
+  return [200, { checkoutUrl: `${origin}/api/billing/pay#${paymentTicket}`, txRef: reference, paymentTicket, encryptionKey: (process.env.FLW_ENCRYPTION_KEY || '').trim() }];
 }
 
 // Grants Pro only for what Flutterwave itself reports about the charge stored on the order.
@@ -63,7 +64,14 @@ export async function pay({ body, origin, store, flw = flutterwave, now = Date.n
   if (!order) return [404, { message: 'Order not found' }];
   if (order.status === 'paid') return [200, { step: 'done' }];
   const reply = async (r) => {
-    if (!r.ok || !r.body?.data) return [502, { message: r.body?.error?.message || r.body?.message || 'Flutterwave could not process this' }];
+    if (!r.ok || !r.body?.data) {
+      // Error fields only, never the request: it carries card data.
+      const e = r.body?.error || {};
+      const fields = (e.validation_errors || []).map((v) => `${v.field_name}: ${v.message}`).join('; ');
+      console.error('flutterwave', r.status, e.type, e.code, e.message || r.body?.message, fields);
+      const why = [e.message || r.body?.message || 'Flutterwave could not process this', fields].filter(Boolean).join(' - ');
+      return [502, { message: `${why} (HTTP ${r.status}${e.code ? `, code ${e.code}` : ''})` }];
+    }
     return [200, await nextStep({ order, data: r.body.data, store, flw, now })];
   };
 
