@@ -1,4 +1,5 @@
 #pragma once
+#include "monshift.h"
 #include <cmath>
 #include <algorithm>
 #include <atomic>
@@ -9,15 +10,15 @@
 #include <thread>
 #include <vector>
 #include "fx.h"
+#include "livetune.h"
 #include "ring.h"
+#include "studiomic.h"
 #include "wav.h"
 
 namespace onion {
 
 // Fader range of every layer: -48 dB to +18 dB (linear 0 .. 10^(18/20)). Mirrors VolumeScale.kt.
 constexpr float kFaderMaxLinear = 7.9432823f;
-// Fixed preamp on the live monitor only (+12 dB): raw phone mics are far below a mastered beat. The take is not changed.
-constexpr float kMonitorPreamp = 3.9810717f;
 // A track's total gain: its layer fader times its own clip volume, each up to +18 dB, so up to +36 dB together. Mirrors VolumeScale.MAX_TRACK_LINEAR.
 constexpr float kTrackGainMaxLinear = kFaderMaxLinear * kFaderMaxLinear;
 
@@ -29,12 +30,18 @@ struct Track {
     int64_t frames = 0;
     std::atomic<float> volume{1.f};
     std::atomic<float> pan{0.f};
-    // Constant loudness trim measured when the audio was loaded (loudness.h), applied before the effects. Below 1 only for hot beats.
+    // Constant loudness trim measured when the audio was loaded (loudness.h). Never below 1; the fader still works on top of it.
     std::atomic<float> autoGain{1.f};
     // Audio-render-thread-owned state; ramps fader/pan changes across the next block.
     float smoothedVolume = 1.f, smoothedPan = 0.f;
-    float smoothedLift = 1.f;
     bool gainInitialized = false;
+    float smoothedLift = 1.f;
+    std::atomic<bool> studio{false};   // vocal and choir tracks: StudioMic before the effects; never the beat
+    StudioMic mic;
+    std::atomic<bool> balance{false};  // lead vocals only (not choir stacks): ride quiet phrases up
+    VocalRider rider;
+    bool riderReady = false;
+    std::unique_ptr<LiveTune> tune;    // background key blend; set once when the track is made
     std::atomic<bool> mute{false};
     std::atomic<bool> solo{false};
     std::atomic<int64_t> offsetFrames{0};
@@ -48,7 +55,7 @@ struct Track {
 // until Mixer destruction so a callback can never observe freed list storage.
 class Mixer {
 public:
-    explicit Mixer(int sampleRate) : rate_(sampleRate), monFx_(new FxChain(sampleRate)) { initLimiter(); publishSnapshotLocked(); }
+    explicit Mixer(int sampleRate) : rate_(sampleRate), monFx_(new FxChain(sampleRate)), monTune_(new LiveTune(sampleRate)) { monMic_.prepare(sampleRate); monRider_.prepare(sampleRate); initLimiter(); publishSnapshotLocked(); }
     ~Mixer() { stopPager(); }
 
     void setTrack(std::shared_ptr<Track> t);
@@ -67,11 +74,19 @@ public:
     void setMetronome(bool on, int bpm) { bpm_.store(bpm < 30 ? 30 : bpm); metro_.store(on); }
     void setMonitor(bool on) { monitorOn_.store(on); if (on) flushMonitor_.store(true); }
     /** Any thread. Level of the live monitor only (linear, -48..+18 dB like the layer faders). The recorded take is not changed. */
-    void setMonitorVolume(float v) { monGain_.store(std::isfinite(v) ? std::max(0.f, std::min(kFaderMaxLinear, v)) : 1.f); }
+    void setMonitorVolume(float v) { monGain_.store(std::isfinite(v) ? std::max(0.f, std::min(kTrackGainMaxLinear, v)) : 1.f); }   // Studio x FX page, like a track
+    /** Output adaptation: 0 auto/neutral, 1 phone speaker, 2 earpiece, 3 headphones, 4 external speaker. */
+    void setSonicProfile(int profile, float strength) { sonicProfile_.store(std::max(0, std::min(4, profile)), std::memory_order_relaxed); sonicStrength_.store(std::max(0.f, std::min(1.f, strength)), std::memory_order_relaxed); }
     /** True while the mic is open only for monitoring (no take running): the monitor then plays with the transport stopped too. */
     void setIdleMonitor(bool on) { idleMon_.store(on); }
     /** Any thread. The effect chain the live monitor runs through; the same settings the armed layer's effects will have on the take. */
     void setMonitorFx(const std::string& key, bool enabled, float amount, float mixPercent, const std::string& preset) { monFx_->set(key, enabled, amount, mixPercent, preset); }
+    /** Preamp, level rider and StudioMic on the live monitor. On by default; host tests turn it off to check routing alone. */
+    void setMonitorStudio(bool on) { monStudio_.store(on); }
+    /** Any thread. Gentle pitch correction to the project key on every vocal and choir track (0 = off). */
+    void setKeyBlend(float strength, int scaleMask) { blend_.store(std::max(0.f, std::min(1.f, strength))); blendMask_.store(scaleMask); }
+    void setMonitorTune(float strength, int scaleMask) { monTune_->set(strength, scaleMask); }
+    void setMonitorShift(float semitones) { monShift_.set(semitones); }
     int rate() const { return rate_; }
     /** Asks the OS to read every track's audio into the page cache (call off the audio thread: play, seek, record start). */
     void prefetch();
@@ -92,12 +107,30 @@ public:
 private:
     int rate_;
     std::unique_ptr<FxChain> monFx_;   // live monitor effects (audio thread processes; any thread sets)
+    std::unique_ptr<LiveTune> monTune_;
+    MonShift monShift_;
     std::atomic<bool> idleMon_{false};
+    std::atomic<bool> monStudio_{true};
+    std::atomic<float> blend_{0.f};
+    std::atomic<int> blendMask_{0xFFF};
+    float mono_[4096];       // audio thread only
+    StudioMic monMic_;       // audio thread only
+    VocalRider monRider_;    // audio thread only
     float monTmp_[2048];
+    // Live monitor clock-drift buffer (audio thread only): mono mic frames read from the ring but not yet played.
+    static constexpr int32_t kMonQMax = 8192;
+    float monQ_[kMonQMax];
+    int32_t monQn_ = 0;
+    float monPrev_ = 0.f;    // the frame just before monQ_[0]
+    double monFrac_ = 0.0;   // read position between monPrev_ and monQ_[0], in frames
+    void monResample(SpscRing* mon, float* dst, int32_t n);   // fills n mono frames, drift-corrected, zeros when the mic runs dry
     std::atomic<float> monGain_{1.f};
+    std::atomic<int> sonicProfile_{0};
+    std::atomic<float> sonicStrength_{0.65f};
+    float sonicLow_[2] = {0.f, 0.f}, sonicMid_[2] = {0.f, 0.f}, sonicEnv_ = 0.f, sonicGain_ = 1.f;
+    void processSonic(float* out, int32_t n);
     float monGainCur_ = 1.f;           // audio thread only: ramps towards monGain_
     float monSt_[2 * 2048];
-    float duck_ = 1.f;                 // audio thread only: how far the backing is pulled down to make room for the voice
     void addMonitor(float* out, int32_t n, SpscRing* mon);   // audio thread: mic ring -> monitor effects -> added to out
     std::mutex mu_;
     std::vector<std::shared_ptr<Track>> tracks_;
