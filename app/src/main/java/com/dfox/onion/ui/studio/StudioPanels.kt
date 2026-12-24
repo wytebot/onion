@@ -358,7 +358,7 @@ fun StrengthSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AutoStrengthSheet(
-    tool: AutoTool, trackName: String, strength: Int, busy: Boolean,
+    tool: AutoTool, trackName: String, strength: Int, busy: Boolean, showPro: Boolean,
     onChange: (Int) -> Unit, onBegin: () -> Unit, onApply: (Int) -> Unit, onRemove: () -> Unit, onMore: () -> Unit, onDismiss: () -> Unit,
 ) {
     var value by remember(tool.key) { mutableStateOf(strength) }
@@ -366,7 +366,7 @@ fun AutoStrengthSheet(
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Surface2) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(trackName.uppercase(), color = C.Text2, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text(if (tool.pro) "${tool.name} · PRO" else tool.name, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(if (tool.pro && showPro) "${tool.name} · PRO" else tool.name, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(tool.blurb, color = C.Text2, fontSize = 13.sp)
             Row {
                 Text("Strength", color = C.Text2, fontSize = 13.sp, modifier = Modifier.weight(1f))

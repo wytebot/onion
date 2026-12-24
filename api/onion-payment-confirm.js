@@ -18,7 +18,7 @@ export const PLAN_DURATION_MS = {
   monthly: 30 * 24 * 3600e3,
   yearly: 365 * 24 * 3600e3,
 };
-const REFERENCE_RE = /^onion_[A-Za-z0-9-]{8,100}$/i;
+const REFERENCE_RE = /^onion[-_][A-Za-z0-9-]{8,100}$/i;
 const TERMINAL_FAILURE = new Set(['failed', 'cancelled', 'canceled', 'declined', 'expired', 'rejected', 'voided']);
 
 // Pro time stacks onto what is already paid for; it never shortens it.
@@ -67,10 +67,12 @@ export async function confirmOnionPayment({ secretHeader, expectedSecret, body, 
 
   const currency = String(body.currency || '').toUpperCase();
   const amount = Number(body.amount);
-  if (currency !== 'USD' || order.currency !== 'USD') {
-    return { status: 422, body: { error: 'Only USD payments can activate Pro here' } };
+  if (!['USD', 'NGN'].includes(currency) || currency !== order.currency) {
+    return { status: 422, body: { error: 'Currency does not match the order' } };
   }
-  if (!Number.isFinite(amount) || Math.abs(amount - price) > 0.005) {
+  // NGN orders store the price at checkout time; USD must still equal the plan price.
+  const expected = currency === 'USD' ? price : Number(order.amount);
+  if (!Number.isFinite(amount) || !(expected > 0) || Math.abs(amount - expected) > 0.005) {
     return { status: 422, body: { error: 'Amount does not match the plan price' } };
   }
   if (order.providerChargeId && String(order.providerChargeId) !== String(body.id)) {

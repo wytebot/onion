@@ -36,8 +36,19 @@ private val MIXABLE_FX = setOf("bass", "saturation", "chorus", "echo", "reverb",
 private val DEFAULT_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 35, "reverb" to 14, "stereo" to 45, "spring" to 25)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** True once Pro is active: the crown markers are then not drawn. */
+private val LocalHasPro = androidx.compose.runtime.compositionLocalOf { false }
+
 @Composable
 fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
+    val account by vm.ui.collectAsStateWithLifecycle()
+    androidx.compose.runtime.CompositionLocalProvider(LocalHasPro provides (account.proPlan != null)) {
+        FxScreenContent(vm, id, onBack)
+    }
+}
+
+@Composable
+private fun FxScreenContent(vm: OnionViewModel, id: String, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val p = ui.projects.firstOrNull { it.id == id }
     if (p == null || p.tracks.isEmpty()) { LaunchedEffect(Unit) { onBack() }; return }
@@ -297,6 +308,7 @@ private fun FxSectionLabel(text: String, crown: Boolean = false) {
 /** Outlined gold crown, the web page's Pro marker. */
 @Composable
 private fun FxCrown(size: Dp) {
+    if (LocalHasPro.current) return
     Canvas(Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height

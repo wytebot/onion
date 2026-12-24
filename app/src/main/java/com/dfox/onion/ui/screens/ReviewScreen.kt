@@ -101,9 +101,9 @@ fun ReviewScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onPro: () -
             label = { Text("Track title") }, supportingText = { Text("${name.length}/128") })
         WaveformStrip(p.id, C.Accent, Modifier.fillMaxWidth().height(64.dp).padding(16.dp, 8.dp))
         Text("${p.tracks.size} tracks · ${fmtTime(p.lengthSec)}", Modifier.padding(horizontal = 16.dp), color = C.Text2, fontSize = 13.sp)
-        if (p.premiumUsed) {
+        if (p.premiumUsed && ui.proPlan == null) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (ui.proPlan == null) "This project uses Pro tools. Pro is required to download or save the final mix." else "Pro tools in this project", color = C.Accent, fontSize = 12.sp)
+                Text("This project uses Pro tools. Pro is required to download or save the final mix.", color = C.Accent, fontSize = 12.sp)
                 Text(p.premiumFeatureLabels.joinToString(" · "), color = C.Text2, fontSize = 11.sp)
             }
         }

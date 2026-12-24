@@ -430,7 +430,7 @@ fun StudioScreen(vm: OnionViewModel, id: String, onBack: () -> Unit, onFx: () ->
         val now = t?.let { tr -> ui.pendingAuto?.takeIf { it.trackId == tr.id && it.key == key }?.strength ?: autoStrengthOf(tr, key) }
         if (t != null && tool != null && now != null) {
             AutoStrengthSheet(
-                tool = tool, trackName = t.name, strength = now,
+                tool = tool, trackName = t.name, strength = now, showPro = ui.proPlan == null,
                 onChange = { vm.setAutoFade(id, t.id, it, history = false) },
                 onBegin = { vm.beginClipEditHistory(id) },
                 busy = ui.vocalBusy != null,
