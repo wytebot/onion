@@ -1025,17 +1025,6 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             }
             is FxAct.Shift -> {
                 val v = t.voiceUi()
-                if (t.audioFile == null) {
-                    // Nothing recorded yet: store it as the track's pitch effect, so Monitor plays it and the take gets it.
-                    val name = "Shift ${a.semitones} st" + if (chip.pro) " (Pro)" else ""
-                    val off = a.semitones == 0 || t.effects["pitch"]?.let { it.enabled && it.preset == name } == true
-                    editLane(pid, tid) {
-                        it.copy(effects = if (off) it.effects - "pitch"
-                            else it.effects + ("pitch" to EffectState(true, OboeAudioEngine.shiftAmount(a.semitones.toFloat()), name)))
-                    }
-                    notify("${chip.label} ${if (off) "off" else "on for Monitor and the next take"}")
-                    return
-                }
                 val off = a.semitones == 0 || v.shiftLabel == chip.label
                 setVoice(pid, t, chip.pro, tune = null, tuneLabel = null, shift = if (off) 0 else a.semitones, shiftLabel = if (off) null else chip.label)
             }
@@ -1691,29 +1680,36 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
     private fun runPipeline(pid: String, src: File, dst: File, shift: Int, tune: Int, steps: List<AutoStep>): Boolean {
         val pr = project(pid) ?: return false
         val key = pr.musicalKey.replace('♯', '#')
-        val temps = ArrayList<File>()
-        fun temp() = File(dst.parentFile, "pipe-${uid()}.wav").also { temps += it }
+        // Each finished stage is cached, keyed by the take and every stage up to it, so adding a tool only runs that tool.
+        var id = "v1|${src.absolutePath}|${src.length()}|${src.lastModified()}|$key|${pr.scale}"
+        var from = src
+        fun stage(name: String, run: (File, File) -> Boolean): Boolean {
+            id += "|$name"
+            val hash = java.security.MessageDigest.getInstance("SHA-1").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }
+            val out = File(dst.parentFile, "stage-$hash.wav")
+            if (!out.isFile) {
+                val part = File(dst.parentFile, "pipe-${uid()}.wav")
+                try {
+                    // Only a complete, uncancelled result enters the cache.
+                    if (!run(from, part) || vocalCancelRequested || !part.renameTo(out)) return false
+                } finally { part.delete() }
+            }
+            out.setLastModified(System.currentTimeMillis())
+            from = out
+            return true
+        }
         try {
-            var from = src
-            if (shift != 0) {
-                val o = temp()
-                if (!NativeBridge.nVocal(from.absolutePath, o.absolutePath, 3, "", "", shift.toFloat(), 0f, 0f, 0, 0, false) || vocalCancelRequested) return false
-                from = o
-            }
-            if (tune > 0) {
-                val o = if (steps.isEmpty()) dst else temp()
-                if (!NativeBridge.nVocal(from.absolutePath, o.absolutePath, 1, key, pr.scale, OboeAudioEngine.strong(tune), retuneMs(tune), 0f, 0, 0, false) || vocalCancelRequested) return false
-                from = o
-            }
-            for ((idx, st) in steps.withIndex()) {
-                val o = if (idx == steps.lastIndex) dst else temp()
-                if (!runAutoStep(pid, st.key, st.strength, from, o) || vocalCancelRequested) return false
-                from = o
-            }
-            if (from != dst) from.copyTo(dst, overwrite = true)
+            if (shift != 0 && !stage("shift:$shift") { i, o -> NativeBridge.nVocal(i.absolutePath, o.absolutePath, 3, "", "", shift.toFloat(), 0f, 0f, 0, 0, false) }) return false
+            if (tune > 0 && !stage("tune:$tune") { i, o -> NativeBridge.nVocal(i.absolutePath, o.absolutePath, 1, key, pr.scale, OboeAudioEngine.strong(tune), retuneMs(tune), 0f, 0, 0, false) }) return false
+            for (st in steps) if (!stage("${st.key}:${st.strength}") { i, o -> runAutoStep(pid, st.key, st.strength, i, o) }) return false
+            from.copyTo(dst, overwrite = true)
             return true
         } catch (e: java.io.IOException) { return false }
-        finally { temps.forEach { it.delete() } }
+        finally {
+            // Keep the 6 most recently used stages so the cache cannot fill the phone.
+            dst.parentFile?.listFiles { f -> f.name.startsWith("stage-") }
+                ?.sortedByDescending { it.lastModified() }?.drop(6)?.forEach { it.delete() }
+        }
     }
 
     /**
