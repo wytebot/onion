@@ -17,6 +17,7 @@ export function readTicket(ticket, now = Date.now()) {
 export async function checkout({ user, plan, currency, origin, store, now = Date.now() }) {
   if (!Object.hasOwn(PLAN_PRICES_USD, plan) || !['USD', 'NGN'].includes(currency)) return [400, { message: 'Unknown plan or currency' }];
   if (!user.email) return [400, { message: 'Your Google account has no email address' }];
+  if (!(process.env.FLW_ENCRYPTION_KEY || '').trim()) return [500, { message: 'FLW_ENCRYPTION_KEY is missing on the server' }];
   if (!(await store.allow(user.uid, 8, 600))) return [429, { message: 'Too many attempts. Wait a few minutes' }];
   const amount = currency === 'USD' ? PLAN_PRICES_USD[plan] : Math.round(PLAN_PRICES_USD[plan] * usdNgn());
   const reference = `onion-${crypto.randomBytes(12).toString('hex')}`;

@@ -1,5 +1,7 @@
 package com.dfox.onion.ui.screens
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,7 +79,7 @@ fun NativePaymentSheet(
 
     Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(C.Surface2).padding(20.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(C.Surface2).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {

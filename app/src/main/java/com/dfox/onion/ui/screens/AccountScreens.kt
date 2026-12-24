@@ -153,9 +153,15 @@ fun ProScreen(vm: OnionViewModel, onBack: () -> Unit) {
             Icon(Icons.Default.Shield, null, tint = C.Text3, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
             Text("Pay by card in dollars or naira. Pro activates after the server confirms your payment.", color = C.Text2, fontSize = 12.sp)
         }
-        if (checkoutError.isNotBlank()) Text(checkoutError, Modifier.padding(horizontal = 16.dp), color = C.Danger, fontSize = 12.sp)
         Spacer(Modifier.height(32.dp))
     }
+    // A dialog, so the reason is visible wherever the page is scrolled.
+    if (checkoutError.isNotBlank()) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { checkoutError = "" },
+        confirmButton = { TextButton(onClick = { checkoutError = "" }) { Text("OK", color = C.Accent) } },
+        title = { Text("Couldn't open payment") },
+        text = { Text(checkoutError) },
+    )
     val activeCheckout = checkout
     val activePlan = checkoutPlan
     if (activeCheckout != null && activePlan != null) {

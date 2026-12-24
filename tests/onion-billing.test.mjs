@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { verifyUser } from '../api/_lib/auth.js';
 import { createStore } from '../api/_lib/store.js';
 import { checkout, status, history, pay, readTicket } from '../api/_lib/billing.js';
+process.env.FLW_ENCRYPTION_KEY ||= Buffer.alloc(32, 7).toString('base64');
 
 // In-memory stand-in for the parts of Firestore the store uses. Real transaction retries are Firestore's job.
 function fake() {
