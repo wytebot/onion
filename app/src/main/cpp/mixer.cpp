@@ -137,7 +137,7 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
     {
         const auto* tracks = activeTracks_.load(std::memory_order_acquire);
         if (resetFxLater_.exchange(false, std::memory_order_relaxed) && tracks)
-            for (auto& t : *tracks) { if (t->fx) t->fx->requestReset(); t->mic.reset(); t->rider.reset(0.f); if (t->tune) t->tune->reset(); }
+            for (auto& t : *tracks) { if (t->fx) t->fx->requestReset(); t->mic.reset(); t->intake.reset(); t->rider.reset(0.f); if (t->tune) t->tune->reset(); }
         bool anySolo = false;
         int64_t liveTotal = 0;
         if (tracks) for (auto& t : *tracks) {
@@ -184,6 +184,7 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                 if (studio && !t->mic.ready()) t->mic.prepare(rate_);
                 const float blend = blend_.load(std::memory_order_relaxed);
                 const bool mono = studio && t->channels == 1;   // recorded takes; stereo material is left as it is
+                if (mono && !t->intake.ready()) t->intake.prepare(rate_);
                 const bool tuned = mono && blend > 0.f && t->tune;
                 const bool ride = mono && t->balance.load(std::memory_order_relaxed);
                 if (tuned) t->tune->set(blend, blendMask_.load(std::memory_order_relaxed));
@@ -210,6 +211,11 @@ void Mixer::mixBlock(float* out, int32_t n, int64_t base) {
                                 if (t->channels == 2) { l = src[2 * sf] * k; r = src[2 * sf + 1] * k; } else { l = r = src[sf] * k; }
                             }
                             scratch_[2 * j] = l; scratch_[2 * j + 1] = r;
+                        }
+                        if (mono) {   // mono take: intake first, so the tuner, rider and effects all hear the cleaned voice
+                            for (int32_t j = 0; j < cn; j++) mono_[j] = scratch_[2 * j];
+                            t->intake.process(mono_, cn);
+                            for (int32_t j = 0; j < cn; j++) scratch_[2 * j] = scratch_[2 * j + 1] = mono_[j];
                         }
                         if (tuned) {
                             for (int32_t j = 0; j < cn; j++) mono_[j] = scratch_[2 * j];
@@ -419,7 +425,7 @@ void Mixer::processSonic(float* out, int32_t n) {
 }
 
 void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
-    if (flushMonitor_.exchange(false)) { mon->discard(mon->available()); monFx_->requestReset(); monMic_.reset(); monRider_.reset(); monQn_ = 0; monPrev_ = 0.f; monFrac_ = 0.0; }
+    if (flushMonitor_.exchange(false)) { mon->discard(mon->available()); monFx_->requestReset(); monMic_.reset(); monIntake_.reset(); monRider_.reset(); monQn_ = 0; monPrev_ = 0.f; monFrac_ = 0.0; }
     monFx_->setTempo((float)bpm_.load(std::memory_order_relaxed));
     const bool fx = monFx_->active();   // also true while a switched-off effect fades or a tail rings out
     const float from = monGainCur_, to = monGain_.load(std::memory_order_relaxed);
@@ -429,8 +435,9 @@ void Mixer::addMonitor(float* out, int32_t n, SpscRing* mon) {
     while (done < n) {
         const int32_t chunk = std::min<int32_t>(n - done, 2048);
         monResample(mon, monTmp_, chunk);   // always a full chunk: a dry mic gives silence, not a short block
-        monTune_->process(monTmp_, chunk);
         const bool studio = monStudio_.load(std::memory_order_relaxed);
+        if (studio) monIntake_.process(monTmp_, chunk);   // first stage on the live mic
+        monTune_->process(monTmp_, chunk);
         if (studio) monRider_.process(monTmp_, chunk);
         // Mono mic into the stereo chain. Missing frames are silence, so echo and reverb tails keep ringing after the voice stops.
         for (int32_t i = 0; i < chunk; i++) { const float v = monTmp_[i]; monSt_[2 * i] = v; monSt_[2 * i + 1] = v; }

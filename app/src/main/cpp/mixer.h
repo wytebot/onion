@@ -37,6 +37,7 @@ struct Track {
     float smoothedLift = 1.f;
     std::atomic<bool> studio{false};   // vocal and choir tracks: StudioMic before the effects; never the beat
     StudioMic mic;
+    MicIntake intake;                  // mono takes: low-pass and shake tamer before the tuner, rider and effects
     std::atomic<bool> balance{false};  // lead vocals only (not choir stacks): ride quiet phrases up
     VocalRider rider;
     bool riderReady = false;
@@ -54,7 +55,7 @@ struct Track {
 // until Mixer destruction so a callback can never observe freed list storage.
 class Mixer {
 public:
-    explicit Mixer(int sampleRate) : rate_(sampleRate), monFx_(new FxChain(sampleRate)), monTune_(new LiveTune(sampleRate)) { monMic_.prepare(sampleRate); monRider_.prepare(sampleRate); initLimiter(); publishSnapshotLocked(); }
+    explicit Mixer(int sampleRate) : rate_(sampleRate), monFx_(new FxChain(sampleRate)), monTune_(new LiveTune(sampleRate)) { monIntake_.prepare(sampleRate); monMic_.prepare(sampleRate); monRider_.prepare(sampleRate); initLimiter(); publishSnapshotLocked(); }
     ~Mixer() { stopPager(); }
 
     void setTrack(std::shared_ptr<Track> t);
@@ -112,6 +113,7 @@ private:
     std::atomic<int> blendMask_{0xFFF};
     float mono_[4096];       // audio thread only
     StudioMic monMic_;       // audio thread only
+    MicIntake monIntake_;    // audio thread only: first stage on the live mic
     VocalRider monRider_;    // audio thread only
     float monTmp_[2048];
     // Live monitor clock-drift buffer (audio thread only): mono mic frames read from the ring but not yet played.

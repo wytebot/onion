@@ -109,4 +109,63 @@ private:
     float env_ = 0, gainDb_ = 5, act_ = 0, envA_ = 0, envR_ = 0, down_ = 0, up_ = 0, actA_ = 0, actR_ = 0;
 };
 
+// First stage of the vocal chain, on the raw mic (live monitor and recorded vocal takes, before pitch tuning,
+// the rider and the effects). Mono, per sample, zero latency.
+//  1. Smooth low-pass at 13 kHz (2nd order, Q 0.55): takes off the brittle top of a phone mic and its hiss,
+//     without touching the voice's presence band.
+//  2. Shake tamer: a shaky hand, a breathy takeoff or a trembling voice shows up as a slow 4-9 Hz wobble in
+//     loudness. The wobble is measured on the input and cancelled by at most 1.5 dB, so steady notes are left
+//     alone, word onsets keep their punch, and silence stays silent.
+// Double precision on purpose: a 6 Hz filter at 48 kHz has poles that float32 cannot place accurately.
+class MicIntake {
+public:
+    bool ready() const { return fs_ > 0; }
+    void prepare(int rate) {
+        fs_ = rate > 0 ? (double)rate : 48000.0;
+        const double pi = 3.14159265358979323846;
+        {   // RBJ low-pass
+            const double w = 2 * pi * std::min(13000.0, fs_ * .45) / fs_, c = std::cos(w), al = std::sin(w) / (2 * .55);
+            const double a0 = 1 + al;
+            lp_.b0 = (1 - c) / 2 / a0; lp_.b1 = (1 - c) / a0; lp_.b2 = (1 - c) / 2 / a0;
+            lp_.a1 = -2 * c / a0; lp_.a2 = (1 - al) / a0;
+        }
+        {   // RBJ band-pass (0 dB peak) on the loudness curve, centred on the shake rate
+            const double w = 2 * pi * 6.5 / fs_, c = std::cos(w), al = std::sin(w) / (2 * .9);
+            const double a0 = 1 + al;
+            bp_.b0 = al / a0; bp_.b1 = 0; bp_.b2 = -al / a0;
+            bp_.a1 = -2 * c / a0; bp_.a2 = (1 - al) / a0;
+        }
+        envA_ = std::exp(-1.0 / (0.010 * fs_));   // 10 ms power follower: far too fast to smear a 6 Hz wobble
+        reset();
+    }
+    void reset() { lp_.z1 = lp_.z2 = 0.0; bp_.z1 = bp_.z2 = 0.0; env_ = 0.0; }
+    // Mono, in place.
+    void process(float* x, int n) {
+        for (int i = 0; i < n; ++i) {
+            double v = std::isfinite(x[i]) ? (double)x[i] : 0.0;
+            v = lp_.tick(v);
+            env_ = envA_ * env_ + (1.0 - envA_) * v * v;
+            const double L = 10.0 * std::log10(env_ + 1e-12);                 // loudness, dB
+            const double open = std::min(1.0, std::max(0.0, (L + 55.0) / 10.0));   // no correction on silence or hiss
+            const double wobble = bp_.tick(L);                                  // the 4-9 Hz part of the loudness
+            const double corr = -1.5 * std::tanh(wobble / 1.5) * open;          // dB, never more than 1.5 dB
+            x[i] = (float)(v * std::pow(10.0, corr / 20.0));
+        }
+    }
+private:
+    struct Biquad {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+        double tick(double x) {
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            if (std::fabs(z1) < 1e-30) z1 = 0.0;
+            if (std::fabs(z2) < 1e-30) z2 = 0.0;
+            return y;
+        }
+    };
+    Biquad lp_, bp_;
+    double fs_ = 0, envA_ = 0, env_ = 0;
+};
+
 }  // namespace onion

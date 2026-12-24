@@ -16,7 +16,7 @@ public:
         strength_.store(std::max(0.f, std::min(1.f, strength)));
     }
     /** Audio thread: forget the history (after a seek). */
-    void reset() { std::fill(buf_, buf_ + kSize, 0.f); std::fill(dec_, dec_ + kDec, 0.f); w_ = dw_ = dn_ = hop_ = fade_ = 0; acc_ = 0.f; delay_ = old_ = 128.f; ratio_ = target_ = 1.f; period_ = 256.f; }
+    void reset() { std::fill(buf_, buf_ + kSize, 0.f); std::fill(dec_, dec_ + kDec, 0.f); w_ = dw_ = dn_ = hop_ = fade_ = 0; acc_ = 0.f; delay_ = old_ = 128.f; ratio_ = target_ = 1.f; period_ = 256.f; held_ = -1; gap_ = 0; }
     void process(float* x, int n) {
         const float s = strength_.load(std::memory_order_relaxed);
         if (s <= 0.f) return;
@@ -46,7 +46,8 @@ public:
         }
     }
 private:
-    static constexpr int kSize = 8192, kMask = kSize - 1, kDec = 1024, kWin = 384, kMaxLag = 160, kFade = 96;
+    static constexpr int kSize = 8192, kMask = kSize - 1, kDec = 1024, kWin = 384, kMaxLag = 160, kFade = 96, kHold = 6;   // kHold: analysis hops, about 32 ms
+    static constexpr float kStick = 0.6f;                                    // semitones
     float tap(float d) const {
         d = std::max(1.f, std::min((float)(kSize - 2), d));
         const int k = (int)d;
@@ -69,7 +70,11 @@ private:
         for (int lag = minLag; lag < maxLag; lag++) {
             if (cm[lag] < 0.15f) { while (lag + 1 < maxLag && cm[lag + 1] < cm[lag]) ++lag; best = lag; break; }
         }
-        if (!best || energy / kWin < 1e-5f) { target_ = 1.f; return; }   // unvoiced or silent: leave it alone
+        if (!best || energy / kWin < 1e-5f) {   // unvoiced or silent
+            if (++gap_ > kHold) { target_ = 1.f; held_ = -1; }   // a short breath or consonant keeps the last correction
+            return;
+        }
+        gap_ = 0;
         const float a = cm[best - 1], b = cm[best], c = cm[best + 1], den = a - 2.f * b + c;
         const float lag = (float)best + (den > 1e-9f ? 0.5f * (a - c) / den : 0.f);
         period_ = lag * 4.f;
@@ -81,9 +86,12 @@ private:
             const float d = std::fabs((float)m - midi);
             if (d < dist) { dist = d; note = (float)m; }
         }
+        // Stay on the current note unless another is clearly closer, so vibrato near a boundary cannot flip it.
+        if (held_ >= 0 && (mask & (1 << (held_ % 12))) && std::fabs((float)held_ - midi) < dist + kStick) note = (float)held_;
+        held_ = (int)note;
         target_ = std::pow(2.f, (note - midi) * s / 12.f);
     }
-    int rate_, w_ = 0, dw_ = 0, dn_ = 0, hop_ = 0, fade_ = 0;
+    int rate_, w_ = 0, dw_ = 0, dn_ = 0, hop_ = 0, fade_ = 0, held_ = -1, gap_ = 0;
     float buf_[kSize] = {}, dec_[kDec] = {}, acc_ = 0.f, delay_ = 128.f, old_ = 128.f, ratio_ = 1.f, target_ = 1.f, period_ = 256.f;
     std::atomic<float> strength_{0.f};
     std::atomic<int> mask_{0xFFF};
