@@ -35,9 +35,20 @@ import com.dfox.onion.ui.theme.OnionColors as C
 private val MIXABLE_FX = setOf("bass", "saturation", "chorus", "echo", "reverb", "stereo", "flanger", "phaser", "tremolo", "bitcrusher", "autopan", "ringRobot", "ringBell", "ringTremor", "lofitape", "sweepLow", "sweepBand", "sweepTide", "voiceHigh", "voiceBaby", "voiceBehind", "exciter", "autowah", "spring", "parallel", "vocalDepth")
 private val DEFAULT_MIX = mapOf("bass" to 75, "saturation" to 22, "chorus" to 28, "echo" to 35, "reverb" to 14, "stereo" to 45, "spring" to 25)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** True once Pro is active: the crown markers are then not drawn. */
+private val LocalHasPro = androidx.compose.runtime.compositionLocalOf { false }
+
 @Composable
 fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
+    val account by vm.ui.collectAsStateWithLifecycle()
+    androidx.compose.runtime.CompositionLocalProvider(LocalHasPro provides (account.proPlan != null)) {
+        FxScreenContent(vm, id, onBack)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FxScreenContent(vm: OnionViewModel, id: String, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val p = ui.projects.firstOrNull { it.id == id }
     if (p == null || p.tracks.isEmpty()) { LaunchedEffect(Unit) { onBack() }; return }
@@ -71,7 +82,10 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
                     .background(if (on) C.AccentSoft else C.Surface2)
                     .border(1.dp, if (sel) C.Accent else C.Border, RoundedCornerShape(12.dp))
                     .clickable { selectedKey = d.key }.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(d.tab, color = if (on) C.Accent else C.Text, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(d.tab, color = if (on) C.Accent else C.Text, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp)
+                        if (d.pro) { Spacer(Modifier.width(5.dp)); FxCrown(12.dp) }
+                    }
                 }
             }
         }
@@ -79,7 +93,10 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(def.name, color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(def.name, color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                        if (def.pro) { Spacer(Modifier.width(7.dp)); FxCrown(14.dp) }
+                    }
                     Text("on ${track.name}", color = C.Text2, fontSize = 12.sp)
                 }
                 Switch(st.enabled, { vm.toggleEffect(id, track.id, def.key) }, colors = SwitchDefaults.colors(checkedTrackColor = C.AccentInk))
@@ -108,9 +125,8 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Mix", color = C.Text, fontWeight = FontWeight.SemiBold)
             val laneClips = p.tracks.count { it.lane == track.lane }
-            LabeledSlider(if (laneClips > 1) "Volume (all $laneClips clips)" else "Volume", VolumeScale.linearToDb(track.volume), { vm.setVolume(id, track.id, VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(track.volume))
-            LabeledSlider("Clip volume", VolumeScale.linearToDb(track.clipVolume), { vm.setClipVolume(id, track.id, VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(track.clipVolume))
-            MonitorVolumeSlider(ui.monitorVolume) { vm.setMonitorVolume(it) }
+            LabeledSlider(if (laneClips > 1) "FX volume (all $laneClips clips)" else "FX volume", VolumeScale.linearToDb(track.clipVolume), { vm.setFxVolume(id, track.id, VolumeScale.dbToLinear(it)) }, VolumeScale.MIN_DB..VolumeScale.MAX_DB, VolumeScale.label(track.clipVolume))
+            MonitorVolumeSlider(ui.monitorFxVolume) { vm.setMonitorFxVolume(it) }
             LabeledSlider("Pan", track.pan, { vm.setPan(id, track.id, it) }, -1f..1f,
                 if (track.pan == 0f) "Centre" else if (track.pan < 0) "L ${(-track.pan * 100).toInt()}" else "R ${(track.pan * 100).toInt()}")
             LabeledSlider("Timing offset", track.offsetMs.toFloat(), { vm.setOffset(id, track.id, it.toInt()) }, -500f..500f, "${track.offsetMs} ms")
@@ -136,14 +152,15 @@ private fun FxChipsPage(vm: OnionViewModel, id: String, track: Track) {
     val voice = track.voiceUi()
     var flashed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(flashed) { if (flashed != null) { delay(450); flashed = null } }
-    var drag by remember(voice.tune, track.id) { mutableFloatStateOf(voice.tune.toFloat()) }
+    val tuneNow = if (track.audioFile == null) ui.liveTune else voice.tune
+    var drag by remember(tuneNow, track.id) { mutableFloatStateOf(tuneNow.toFloat()) }
     val busy = ui.vocalBusy != null
 
     Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp)) {
         FxSectionLabel("Auto tools")
         Text("One-tap clean-up for the selected vocal. Slide to set how strong it is and it applies when you let go. Each one shows in the studio dock, where you can change its strength or remove it.", color = Color(0xFF8E8E96), fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 22.dp)) {
-            AUTO_TOOLS.forEach { tool -> AutoToolCard(vm, id, track, tool, busy, ui.pendingAuto?.takeIf { it.trackId == track.id && it.key == tool.key }?.strength) }
+            AUTO_TOOLS.forEach { tool -> AutoToolCard(vm, id, track, tool, busy, (ui.pendingAutos + listOfNotNull(ui.pendingAuto)).lastOrNull { it.trackId == track.id && it.key == tool.key }?.strength) }
         }
         FxSectionLabel("Strong Auto Tune")
         Column(
@@ -191,7 +208,7 @@ private fun FxChipsPage(vm: OnionViewModel, id: String, track: Track) {
 @Composable
 private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: AutoTool, busy: Boolean, pending: Int?) {
     val applied = autoStrengthOf(track, tool.key)
-    val on = applied != null || pending != null
+    val on = if (pending != null) pending > 0 else applied != null
     val shown = pending ?: applied ?: tool.defaultStrength
     var pick by remember(shown, track.id) { mutableFloatStateOf(shown.toFloat()) }
     val picked = pick.roundToInt()
@@ -210,7 +227,7 @@ private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: Aut
             Spacer(Modifier.width(10.dp))
             Switch(
                 on, { want -> if (want) vm.applyAuto(id, track.id, tool.key, picked.coerceAtLeast(1)) else vm.removeAuto(id, track.id, tool.key) },
-                enabled = !busy,
+                enabled = true,
                 colors = SwitchDefaults.colors(checkedTrackColor = FxPurple, uncheckedTrackColor = Color(0xFF26262A), uncheckedThumbColor = Color(0xFFB9BCC8), uncheckedBorderColor = Color.Transparent),
             )
         }
@@ -227,7 +244,7 @@ private fun AutoToolCard(vm: OnionViewModel, id: String, track: Track, tool: Aut
                     if (tool.renders && picked > 0 && vm.ui.value.vocalBusy == null) pick = shown.toFloat()
                 }
             },
-            enabled = !busy,
+            enabled = true,
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = FxPurple, inactiveTrackColor = Color(0xFF26262A)),
         )
     }
@@ -291,6 +308,7 @@ private fun FxSectionLabel(text: String, crown: Boolean = false) {
 /** Outlined gold crown, the web page's Pro marker. */
 @Composable
 private fun FxCrown(size: Dp) {
+    if (LocalHasPro.current) return
     Canvas(Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
