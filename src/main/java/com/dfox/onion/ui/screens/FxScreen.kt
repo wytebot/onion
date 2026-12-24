@@ -47,6 +47,7 @@ fun FxScreen(vm: OnionViewModel, id: String, onBack: () -> Unit) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FxScreenContent(vm: OnionViewModel, id: String, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
