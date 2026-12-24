@@ -194,6 +194,7 @@ struct Cfg{ std::string label; std::vector<Eff> effs; };
 static const std::vector<Cfg> kCfg = {
   {"Bass & Punch card",{{"bass","Warmth",50,-1},{"transient","Punchy attack",40,-1}}},
   {"Bass card",{{"bass","Warmth",40,-1}}},
+  {"Make Vocals Full",{{"bass","Chest body",30,-1},{"saturation","Tube colour",24,30},{"compressor","Vocal",45,-1}}},
   {"Punch card",{{"transient","Punchy attack",55,-1}}},
   {"Warm Bass",{{"bass","Warmth",90,-1}}},
   {"Sub Bass",{{"bass","Deep bass",80,-1}}},

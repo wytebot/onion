@@ -18,6 +18,9 @@ echo "== live monitor: heard with the transport stopped, effects applied, tails 
 "$OUT/monitor"
 echo "== effect sensitivity: finite, non-silent, bounded gain and response assertions"
 "$OUT/sens"
+g++ -O2 -std=c++17 -Wall -I.. micintake_test.cpp -o "$OUT/micintake"
+echo "== mic intake: smooth low-pass, shake tamer, steady tone and silence untouched, block-size invariant"
+"$OUT/micintake"
 g++ -O2 -std=c++17 -I.. fx_rt_test.cpp -o "$OUT/fx_rt" -pthread
 echo "== fx real-time safety: no heap allocation, no blocking, no torn settings while settings change"
 "$OUT/fx_rt"
