@@ -51,6 +51,13 @@ val FX_SECTIONS: List<FxSection> = listOf(
         card("Punch", mapOf("transient" to 55), mapOf("transient" to "Punchy attack")),
         pro("Sub Bass"), pro("Warm Bass"), pro("Tight Punch"), pro("Soft Punch"),
     )),
+    FxSection("Fullness", listOf(
+        // Chest body (120-200 Hz) gives weight, tube colour adds harmonics that small speakers and earpieces can still reproduce,
+        // and vocal compression keeps the body even. Together they make a thin voice sound fuller on any playback device.
+        card("Make Vocals Full", mapOf("bass" to 30, "saturation" to 24, "compressor" to 45),
+            mapOf("bass" to "Chest body", "saturation" to "Tube colour", "compressor" to "Vocal"),
+            mapOf("saturation" to 30)),
+    )),
     FxSection("Reverb", listOf(
         preset("Small club", "reverb", "Small club"), preset("Medium room", "reverb", "Medium room"),
         preset("Long and narrow", "reverb", "Long and narrow"), preset("Large hall", "reverb", "Large hall"),
