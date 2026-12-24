@@ -1655,7 +1655,7 @@ class OnionViewModel(app: Application) : AndroidViewModel(app) {
             // Spectral denoise (STFT Wiener gain, noise profile from the quietest frames).
             "denoise" -> NativeBridge.nVocal(i, o, 6, "", "", s, 0f, 0f, 0, 0, false)
             // The whole take to the project's key and scale.
-            "autoKey" -> NativeBridge.nVocal(i, o, 1, k, sc, OboeAudioEngine.strong((s * 100).roundToInt()), retuneMs((s * 100).roundToInt()), 0f, 0, 0, false)
+            "autoKey" -> NativeBridge.nVocal(i, o, 1, k, sc, 100f, 2f + 14f * (1f - s.coerceIn(0f, 1f)), 0f, 0, 0, false)
             // Rumble cut, boxiness and harsh-presence dips, air restore.
             "phoneMic" -> NativeBridge.nVocal(i, o, 9, "", "", s, 0f, 0f, 0, 0, false)
             // De-clip, then plosive and breath control, in one float pass.

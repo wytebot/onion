@@ -212,7 +212,18 @@ Chan autoTune(const Chan& channels, int sr, const std::string& key, const std::s
     Track t = analyse(toMono(channels), sr); const size_t m = t.stable.size();
     const float amt = std::pow(std::max(0.f, std::min(100.f, strength)) / 100.f, 1.25f);
     std::vector<float> target(m, 0.f);
-    for (size_t i = 0; i < m; i++) { if (t.stable[i] <= 0 || t.conf[i] < VOICED_CONF) continue; const float midi = 69 + 12 * std::log2(t.stable[i] / 440.f), note = nearestScaleNote(midi, tonic, steps), delta = (note - midi) * amt; target[i] = t.stable[i] * std::pow(2.f, delta / 12.f); }
+    std::vector<float> pitch(m, 0.f);
+    for (size_t i = 0; i < m; i++) if (t.stable[i] > 0 && t.conf[i] >= VOICED_CONF) pitch[i] = 69 + 12 * std::log2(t.stable[i] / 440.f);
+    // The note comes from the pitch around each frame (about one vibrato cycle each way), so vibrato cannot flip it.
+    // Frames more than a semitone away belong to another note and are left out. The correction is per frame.
+    const size_t reach = (size_t)std::max(1, (int)rnd(sr * .09 / t.hop));
+    for (size_t i = 0; i < m; i++) {
+        if (pitch[i] <= 0) continue;
+        float sum = 0; int count = 0;
+        for (size_t u = i > reach ? i - reach : 0; u < std::min(m, i + reach + 1); u++) if (pitch[u] > 0 && std::fabs(pitch[u] - pitch[i]) < 1.f) { sum += pitch[u]; count++; }
+        const float note = nearestScaleNote(sum / (float)count, tonic, steps), delta = (note - pitch[i]) * amt;
+        target[i] = t.stable[i] * std::pow(2.f, delta / 12.f);
+    }
     float maxCorr = 0; for (size_t i = 0; i < m; i++) if (target[i] > 0 && t.stable[i] > 0) maxCorr = std::max(maxCorr, std::fabs(12 * std::log2(target[i] / t.stable[i])));
     if (maxCorr < .025f) return channels;
     const double alpha = 1 - std::exp(-(double)t.hop / sr / (std::max(2.f, std::min(60.f, retuneMs)) / 1000.0));
