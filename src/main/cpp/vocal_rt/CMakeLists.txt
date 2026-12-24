@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(vocaldsp LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(oboe REQUIRED CONFIG)
+add_library(vocaldsp SHARED VocalDspEngine.cpp native-lib.cpp)
+target_compile_options(vocaldsp PRIVATE -O3 -Wall)
+target_link_libraries(vocaldsp oboe::oboe log)
