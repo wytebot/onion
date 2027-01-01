@@ -50,7 +50,7 @@ test('card, PIN, OTP, verified once, erase', async () => {
   assert.equal(await step({ step: 'pin', nonce: 'abcdefgh1234', encrypted_pin: enc }), 'otp');
   assert.equal(await step({ step: 'otp', code: '123456' }), 'wait', 'underpaid charge grants nothing');
   assert.equal((await status({ user, store, flw, now: 3000 }))[1].active, false);
-  charge.amount = 0.5;
+  charge.amount = 0.2;
   assert.equal((await status({ user, store, flw, now: 3000 }))[1].expiresAt, 3000 + 86400e3);
   assert.equal((await status({ user, store, flw, now: 4000 }))[1].expiresAt, 3000 + 86400e3, 'not granted twice');
   assert.equal((await history({ user, store }))[1].transactions[0].status, 'paid');
