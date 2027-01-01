@@ -60,6 +60,19 @@ else if (googleClient == null) {
         "(run ./gradlew signingReport), enable Google under Authentication > Sign-in method, then download google-services.json again into the project root.")
 }
 
+// Crash reporting (Java/Kotlin and C++) is switched on only when a matching Firebase file exists.
+// The Google plugin reads it from the module folder, so the root file is copied there.
+if (googleClient != null) {
+    googleConfigFile!!.copyTo(file("google-services.json"), overwrite = true)
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
+    dependencies {
+        add("implementation", platform("com.google.firebase:firebase-bom:33.7.0"))
+        add("implementation", "com.google.firebase:firebase-crashlytics")
+        add("implementation", "com.google.firebase:firebase-crashlytics-ndk")
+    }
+}
+
 android {
     namespace = "com.dfox.onion"
     signingConfigs {
@@ -90,8 +103,8 @@ android {
         applicationId = appId
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("onion.versionCode") as String?)?.toInt() ?: 37
-        versionName = "2.0.0"
+        versionCode = (project.findProperty("onion.versionCode") as String?)?.toInt() ?: 38
+        versionName = "2.1.0"
         val legal = (project.findProperty("onion.legalBaseUrl") as String?) ?: "https://YOUR-DOMAIN/legal/"
         buildConfigField("String", "LEGAL_BASE_URL", "\"$legal\"")
         fun prop(k: String) = (project.findProperty(k) as String?) ?: ""

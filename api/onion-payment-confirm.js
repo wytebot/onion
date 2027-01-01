@@ -11,7 +11,7 @@ import { onionStore, connectOnionStore } from './onion-store.js';
 import { createStore } from './_lib/store.js';
 
 // Onion's sale prices (app/src/main/java/com/dfox/onion/data/Model.kt, PLANS). USD only.
-export const PLAN_PRICES_USD = { daily: 0.5, weekly: 1, monthly: 3, yearly: 34 };
+export const PLAN_PRICES_USD = { daily: 0.2, weekly: 1, monthly: 3, yearly: 34 };
 export const PLAN_DURATION_MS = {
   daily: 24 * 3600e3,
   weekly: 7 * 24 * 3600e3,
