@@ -17,7 +17,7 @@
 - Shared secret, compared in constant time.
 - Reference format and that a pending order exists.
 - Status `succeeded`. Failed charges are acknowledged without granting anything.
-- Amount equals the Onion plan price (Daily $0.50, Weekly $1, Monthly $3, Yearly $34) and currency is USD.
+- Amount equals the Onion plan price (Daily $0.20, Weekly $1, Monthly $3, Yearly $34) and currency is USD.
 - The charge id matches the one recorded on the order.
 - Time stacks onto unexpired Pro and never shortens it.
 
