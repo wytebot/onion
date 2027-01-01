@@ -4,7 +4,7 @@ This phase aligns the native Pro client with the web billing contract.
 
 ## Included
 
-- Four web-matched plans: Daily $0.50 / 1 day, Weekly $1 / 7 days, Monthly $3 / 30 days, Yearly $34 / 365 days.
+- Four web-matched plans: Daily $0.20 / 1 day, Weekly $1 / 7 days, Monthly $3 / 30 days, Yearly $34 / 365 days.
 - USD is the default checkout currency; NGN uses the server-provided USD/NGN rate.
 - Checkout sends only plan, currency, and a native-client return hint. The server remains responsible for pricing and order creation.
 - Hosted checkout returns to `onion://billing/return`; the activity resumes and asks the server to reconcile the pending order.
