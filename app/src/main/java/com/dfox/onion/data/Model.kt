@@ -120,7 +120,7 @@ enum class PlanId { Daily, Weekly, Monthly, Yearly }
 data class Plan(val id: PlanId, val name: String, val usd: Double, val period: String, val popular: Boolean = false)
 
 val PLANS = listOf(
-    Plan(PlanId.Daily, "Daily", 0.5, "24 hours"),
+    Plan(PlanId.Daily, "Daily", 0.2, "24 hours"),
     Plan(PlanId.Weekly, "Weekly", 1.0, "7 days"),
     Plan(PlanId.Monthly, "Monthly", 3.0, "30 days", popular = true),
     Plan(PlanId.Yearly, "Yearly", 34.0, "365 days"),
