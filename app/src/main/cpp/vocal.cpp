@@ -378,6 +378,19 @@ Chan polishVocal(const Chan& input, int sr, float clean, float power, float widt
     if (clean > 0) ch = hysteresisClean(ch, sr, 6 + clean * 14);
     // Tone: no low-end boost (the old +2 dB at 135 Hz made takes boomy), a firmer cut where mud lives, more presence and air for clarity.
     applyBQ(ch, sr, 0, 80, 0, .707); applyBQ(ch, sr, 1, 250, -3.5, 1.0); applyBQ(ch, sr, 1, 950, -1.5, 1.3); applyBQ(ch, sr, 1, 3800, 2.5, .9); applyBQ(ch, sr, 3, 10500, 3.5, .707);
+    {   // De-ess: the presence and air boosts also lift "s" sounds. Turn the top band down only while it dominates (at most about 6 dB).
+        const float split = (float)(1.0 - std::exp(-2 * PI * 5000 / sr)), att = (float)std::exp(-1.0 / (sr * 0.002)), rel = (float)std::exp(-1.0 / (sr * 0.060));
+        std::vector<float> low(ch.size(), 0.f), hi(ch.size(), 0.f); float envHi = 0, envAll = 0;
+        for (size_t i = 0; i < n; i++) {
+            float h = 0, x = 0;
+            for (size_t c = 0; c < ch.size(); c++) { low[c] += split * (ch[c][i] - low[c]); hi[c] = ch[c][i] - low[c]; h = std::max(h, std::fabs(hi[c])); x = std::max(x, std::fabs(ch[c][i])); }
+            envHi = h + (envHi - h) * (h > envHi ? att : rel); envAll = x + (envAll - x) * (x > envAll ? att : rel);
+            const float share = envHi / (envAll + 1e-9f);
+            if (envHi <= 0.01f || share <= 0.45f) continue;
+            const float cut = std::min(0.55f, (share - 0.45f) * 1.8f);
+            for (size_t c = 0; c < ch.size(); c++) ch[c][i] -= hi[c] * cut;
+        }
+    }
     auto monoAbs = [&]() { std::vector<float> m(n, 0.f); for (auto& c : ch) for (size_t i = 0; i < n; i++) m[i] += std::fabs(c[i]) / (float)ch.size(); return m; };
     if (power > 0) {   // parallel compression
         const float mx = power * 0.45f, thr = dbToLin(-22), ratio = 4, makeup = dbToLin(4 * power);
